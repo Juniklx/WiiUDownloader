@@ -145,31 +145,29 @@ func parseCertificates(c *safebin.Cursor, m *Metadata, start, stride, count, has
 		}
 		return nil
 	}
-	// Wii U NUS appends the CP signer certificate (RSA-2048, 0x300 bytes)
-	// first, followed by the CA certificate (RSA-4096 signature, 0x400 bytes).
-	// The Wii format retains its historical 0x400 + 0x300 ordering.
-	if required {
-		firstSize, secondSize := 0x400, 0x300
-		if m.Version == VersionWiiU {
-			firstSize, secondSize = 0x300, 0x400
-		}
-		first, err := c.ReadBytes(firstSize)
+	if m.Version == VersionWii {
+		// Preserve the legacy Wii certificate order: 0x400 then 0x300.
+		first, err := c.ReadBytes(0x400)
 		if err != nil { return err }
 		m.Certificate1 = append([]byte(nil), first...)
-		second, err := c.ReadBytes(secondSize)
+		second, err := c.ReadBytes(0x300)
 		if err != nil { return err }
 		m.Certificate2 = append([]byte(nil), second...)
 		return nil
 	}
-	if c.Remaining() >= 0x300 {
-		first, err := c.ReadBytes(0x300)
+
+	if m.Version == VersionWiiU {
+		// Wii U NUS appends CP (RSA-2048 public key, 0x300 bytes)
+		// followed by CA (RSA-2048 public key, RSA-4096 signature, 0x400 bytes).
+		if c.Remaining() < 0x700 {
+			return nil // Some TMD sources omit the optional certificate chain.
+		}
+		cp, err := c.ReadBytes(0x300)
 		if err != nil { return err }
-		m.Certificate1 = append([]byte(nil), first...)
-	}
-	if c.Remaining() >= 0x400 {
-		second, err := c.ReadBytes(0x400)
+		ca, err := c.ReadBytes(0x400)
 		if err != nil { return err }
-		m.Certificate2 = append([]byte(nil), second...)
+		m.Certificate1 = append([]byte(nil), cp...)
+		m.Certificate2 = append([]byte(nil), ca...)
 	}
 	return nil
 }
