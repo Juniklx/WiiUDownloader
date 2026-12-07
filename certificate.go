@@ -26,7 +26,9 @@ func getDefaultCert(progressReporter ProgressReporter, client *http.Client, cach
 		}
 		cetkData = nil
 	}
-	// Keep the temporary CETK and its resume journal beside title.cert. On Android,\n\t// os.TempDir() may resolve to /data/local/tmp, which is not writable by the app.\n\tcetkDir := cachePath
+	// Keep the temporary CETK and its resume journal beside title.cert.
+	// On Android, os.TempDir() may resolve to /data/local/tmp, which is not writable by the app.
+	cetkDir := cachePath
 	if err := downloadFile(progressReporter, client, "http://ccs.wup.shop.nintendo.net/ccs/download/000500101000400a/cetk", cetkDir, true); err != nil {
 		return nil, err
 	}
