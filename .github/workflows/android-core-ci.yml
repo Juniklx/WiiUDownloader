@@ -257,6 +257,43 @@ jobs:
           print("TMD signature and certificate chain: VALID")
           PY
 
+      - name: Inspect official BOTW ticket and XS signer certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="http://nus.cdn.wup.shop.nintendo.net/ccs/download"
+          curl --fail --silent --show-error --location --max-time 60 "$BASE/00050000101C9500/cetk" -o /tmp/botw.cetk
+          curl --fail --silent --show-error --location --max-time 60 "$BASE/000500101000400a/cetk" -o /tmp/system.cetk
+          python3 - <<'PY'
+          import hashlib
+          import struct
+          from pathlib import Path
+
+          for name in ("botw.cetk", "system.cetk"):
+              data = Path("/tmp", name).read_bytes()
+              print(f"{name}: {len(data)} bytes; SHA-256={hashlib.sha256(data).hexdigest().upper()}")
+              if len(data) >= 0x1E8:
+                  sig_type = struct.unpack_from(">I", data, 0)[0]
+                  issuer = data[0x140:0x180].split(b"\\0", 1)[0].decode("ascii", "replace")
+                  title_id = struct.unpack_from(">Q", data, 476)[0]
+                  title_version = struct.unpack_from(">H", data, 486)[0]
+                  print(f"  signature=0x{sig_type:08X}; issuer={issuer}; titleID={title_id:016X}; version={title_version}")
+              else:
+                  print("  ticket payload is shorter than expected")
+          data = Path("/tmp/system.cetk").read_bytes()
+          start, end = 0x350, 0x650
+          if len(data) < end:
+              raise SystemExit(f"System cetk does not contain expected signer certificate range: {len(data)} bytes")
+          cert = data[start:end]
+          sig_type = struct.unpack_from(">I", cert, 0)[0]
+          key_type = struct.unpack_from(">I", cert, 0x180)[0]
+          issuer = cert[0x140:0x180].split(b"\\0", 1)[0].decode("ascii", "replace")
+          name = cert[0x184:0x1C4].split(b"\\0", 1)[0].decode("ascii", "replace")
+          print(f"XS certificate: size={len(cert):#x}; signature=0x{sig_type:08X}; key_type={key_type}; issuer={issuer}; name={name}")
+          print(f"XS certificate SHA-256: {hashlib.sha256(cert).hexdigest().upper()}")
+          print(f"BOTW ticket signed-area preview (0x140..0x1FF): {Path('/tmp/botw.cetk').read_bytes()[0x140:0x200].hex()}")
+          PY
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
