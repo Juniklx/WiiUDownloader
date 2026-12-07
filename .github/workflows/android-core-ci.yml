@@ -61,7 +61,12 @@ jobs:
             echo "The endpoint did not present a leaf certificate."
             cat /tmp/wiiu-cdn-tls.txt
           fi
-          timeout 25 openssl s_client -connect "${HOST}:443" -servername "${HOST}" -verify_return_error -verify_hostname "${HOST}" </dev/null 2>&1 | tail -n 35
+          echo "=== TLS 1.2 with pinned Nintendo CA ==="
+          timeout 20 openssl s_client -connect "${HOST}:443" -servername "${HOST}" -tls1_2 -CAfile android/bridge/nintendo-ca-g3.pem -verify_return_error -verify_hostname "${HOST}" -brief </dev/null 2>&1 || true
+          echo "=== TLS 1.2 legacy RSA cipher probe ==="
+          timeout 20 openssl s_client -connect "${HOST}:443" -servername "${HOST}" -tls1_2 -cipher 'AES128-SHA' -CAfile android/bridge/nintendo-ca-g3.pem -verify_return_error -verify_hostname "${HOST}" -brief </dev/null 2>&1 || true
+          echo "=== TLS 1.3 probe ==="
+          timeout 20 openssl s_client -connect "${HOST}:443" -servername "${HOST}" -tls1_3 -CAfile android/bridge/nintendo-ca-g3.pem -verify_return_error -verify_hostname "${HOST}" -brief </dev/null 2>&1 || true
           exit 0
 
       - name: Set up Java
