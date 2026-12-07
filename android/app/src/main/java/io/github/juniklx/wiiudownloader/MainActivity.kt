@@ -188,8 +188,9 @@ private fun CatalogScreen(
                     CircularProgressIndicator()
                 }
                 result.error != null -> {
+                    val errorMessage = result.error.orEmpty()
                     Text(
-                        text = result.error,
+                        text = errorMessage,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(vertical = 12.dp)
                     )
