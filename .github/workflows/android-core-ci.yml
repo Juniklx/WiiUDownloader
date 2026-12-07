@@ -395,7 +395,7 @@ jobs:
       - name: Test upstream Go core
         run: |
           go test ./...
-          WIIU_TEST_TMD_PATH=/tmp/botw.tmd go test -run TestVerifyLiveBOTWTMD .
+          WIIU_TEST_TMD_PATH=/tmp/botw.tmd WIIU_TEST_SYSTEM_CETK_PATH=/tmp/system-ccs.cetk go test -run 'TestVerifyLive(BOTWTMD|WiiUXSCertificate)' .
           go vet ./...
 
       - name: Test Android bridge
