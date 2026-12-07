@@ -160,7 +160,10 @@ private fun CatalogScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
             Text("Região", style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 RegionFilter("Todas", 0, selectedRegion) { selectedRegion = it }
                 RegionFilter("USA", 0x02, selectedRegion) { selectedRegion = it }
                 RegionFilter("Europa", 0x04, selectedRegion) { selectedRegion = it }
