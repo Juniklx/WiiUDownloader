@@ -278,10 +278,10 @@ jobs:
         run: go mod download
 
       - name: Test upstream Go core
-        run: go test ./...
-
-      - name: Verify downloaded BOTW TMD with Go trust validator
-        run: WIIU_TEST_TMD_PATH=/tmp/botw.tmd go test -run TestVerifyLiveBOTWTMD .
+        run: |
+          go test ./...
+          WIIU_TEST_TMD_PATH=/tmp/botw.tmd go test -run TestVerifyLiveBOTWTMD .
+          go vet ./...
 
       - name: Test Android bridge
         working-directory: android/bridge
