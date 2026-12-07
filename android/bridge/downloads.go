@@ -156,7 +156,7 @@ func (e *Engine) StartDownloads(outputDirectory string) error {
 	}
 	pending := make([]int, 0, len(downloads.items))
 	for i, item := range downloads.items {
-		if item.State == "queued" || item.State == "failed" {
+		if item.State == "queued" || item.State == "failed" || item.State == "cancelled" {
 			pending = append(pending, i)
 		}
 	}
@@ -239,7 +239,7 @@ func (e *Engine) ClearCompletedQueue() error {
 	}
 	remaining := downloads.items[:0]
 	for _, item := range downloads.items {
-		if item.State != "done" && item.State != "cancelled" {
+		if item.State != "done" {
 			remaining = append(remaining, item)
 		}
 	}
