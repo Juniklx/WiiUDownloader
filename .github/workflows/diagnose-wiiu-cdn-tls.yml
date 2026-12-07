@@ -57,6 +57,22 @@ jobs:
 
           cat tls-diagnostic/certificate.txt
           cat tls-diagnostic/hostname-check.txt
+          echo "Downloading published Nintendo CA G3 certificate for diagnostic only."
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/nintendoapis/nintendo-app-versions/main/nintendo-ca-g3.pem" \
+            -o tls-diagnostic/nintendo-ca-g3.pem
+          openssl x509 -in tls-diagnostic/nintendo-ca-g3.pem -noout \
+            -subject -issuer -serial -dates -fingerprint -sha256 \
+            > tls-diagnostic/nintendo-ca-g3-details.txt 2>&1
+          openssl verify -CAfile tls-diagnostic/nintendo-ca-g3.pem \
+            tls-diagnostic/nintendo-ca-g3.pem \
+            > tls-diagnostic/root-self-check.txt 2>&1
+          openssl verify -CAfile tls-diagnostic/nintendo-ca-g3.pem \
+            -verify_hostname "${HOST}" tls-diagnostic/leaf.pem \
+            > tls-diagnostic/nintendo-chain-check.txt 2>&1
+          cat tls-diagnostic/nintendo-ca-g3-details.txt
+          cat tls-diagnostic/root-self-check.txt
+          cat tls-diagnostic/nintendo-chain-check.txt
           cat tls-diagnostic/chain-verification.txt
 
       - name: Upload TLS diagnostic
