@@ -87,3 +87,39 @@ func nintendoRSAPublicKey(cert []byte, modulusOffset int) (*rsa.PublicKey, error
 	}
 	return &rsa.PublicKey{N: modulus, E: int(exponent)}, nil
 }
+
+const (
+	wiiUXSCertificateSHA256 = "65A4CF5BEE3DCB60C8FE3A9F15E7A240F83764E74D172CBEBD4881611621CC75"
+	wiiUCA00000003SHA256    = "62690EC04C629D0838BBDF65C5A6B09A54942C870E015573CF7D58F259FE36FA"
+)
+
+// verifyWiiUXSCertificate authenticates the CDN XS signer against the CA
+// certificate already authenticated by the signed title TMD.
+func verifyWiiUXSCertificate(xs, ca []byte) error {
+	if len(xs) != 0x300 || len(ca) != 0x400 {
+		return errors.New("incomplete Wii U XS/CA certificate")
+	}
+	caHash := sha256.Sum256(ca)
+	if fmt.Sprintf("%X", caHash) != wiiUCA00000003SHA256 {
+		return errors.New("Wii U CA certificate fingerprint is not trusted")
+	}
+	xsHash := sha256.Sum256(xs)
+	if fmt.Sprintf("%X", xsHash) != wiiUXSCertificateSHA256 {
+		return errors.New("Wii U XS certificate fingerprint is not trusted")
+	}
+	if binary.BigEndian.Uint32(xs[0:4]) != 0x00010004 ||
+		binary.BigEndian.Uint32(xs[0x180:0x184]) != 1 ||
+		strings.TrimRight(string(xs[0x140:0x180]), "\x00") != "Root-CA00000003" ||
+		strings.TrimRight(string(xs[0x184:0x1C4]), "\x00") != "XS0000000c" {
+		return errors.New("Wii U XS certificate has an unexpected structure")
+	}
+	caKey, err := nintendoRSAPublicKey(ca, 0x2C8)
+	if err != nil {
+		return fmt.Errorf("invalid Wii U CA public key: %w", err)
+	}
+	digest := sha256.Sum256(xs[0x140:])
+	if err := rsa.VerifyPKCS1v15(caKey, crypto.SHA256, digest[:], xs[4:0x104]); err != nil {
+		return fmt.Errorf("Wii U XS certificate signature is invalid: %w", err)
+	}
+	return nil
+}
