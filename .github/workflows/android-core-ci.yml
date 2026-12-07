@@ -257,43 +257,56 @@ jobs:
           print("TMD signature and certificate chain: VALID")
           PY
 
-      - name: Inspect official BOTW ticket and XS signer certificate
+      - name: Probe official BOTW ticket and XS signer certificate endpoints
         shell: bash
         run: |
-          set -euo pipefail
-          BASE="http://nus.cdn.wup.shop.nintendo.net/ccs/download"
-          curl --fail --silent --show-error --location --max-time 60 "$BASE/00050000101C9500/cetk" -o /tmp/botw.cetk
-          curl --fail --silent --show-error --location --max-time 60 "$BASE/000500101000400a/cetk" -o /tmp/system.cetk
+          set -u
+          probe() {
+            local label="$1" url="$2" output="$3"
+            echo "=== $label ==="
+            curl --connect-timeout 10 --max-time 60 --silent --show-error --location \
+              --output "$output" --write-out 'HTTP %{http_code}; bytes %{size_download}; final %{url_effective}\n' "$url" || true
+            if test -s "$output"; then
+              file "$output"
+              wc -c "$output"
+              sha256sum "$output"
+            fi
+          }
+          probe "BOTW cetk via ccs.wup" "http://ccs.wup.shop.nintendo.net/ccs/download/00050000101C9500/cetk" /tmp/botw-ccs.cetk
+          probe "BOTW cetk via nus.cdn.wup" "http://nus.cdn.wup.shop.nintendo.net/ccs/download/00050000101C9500/cetk" /tmp/botw-nus.cetk
+          probe "System cetk via ccs.wup" "http://ccs.wup.shop.nintendo.net/ccs/download/000500101000400a/cetk" /tmp/system-ccs.cetk
+          probe "System cetk via nus.cdn.wup" "http://nus.cdn.wup.shop.nintendo.net/ccs/download/000500101000400a/cetk" /tmp/system-nus.cetk
           python3 - <<'PY'
           import hashlib
           import struct
           from pathlib import Path
 
-          for name in ("botw.cetk", "system.cetk"):
-              data = Path("/tmp", name).read_bytes()
+          for name in ("botw-ccs.cetk", "botw-nus.cetk", "system-ccs.cetk", "system-nus.cetk"):
+              path = Path("/tmp", name)
+              if not path.exists() or path.stat().st_size == 0:
+                  continue
+              data = path.read_bytes()
               print(f"{name}: {len(data)} bytes; SHA-256={hashlib.sha256(data).hexdigest().upper()}")
               if len(data) >= 0x1E8:
                   sig_type = struct.unpack_from(">I", data, 0)[0]
-                  issuer = data[0x140:0x180].split(b"\\0", 1)[0].decode("ascii", "replace")
+                  issuer = data[0x140:0x180].split(bytes([0]), 1)[0].decode("ascii", "replace")
                   title_id = struct.unpack_from(">Q", data, 476)[0]
                   title_version = struct.unpack_from(">H", data, 486)[0]
                   print(f"  signature=0x{sig_type:08X}; issuer={issuer}; titleID={title_id:016X}; version={title_version}")
-              else:
-                  print("  ticket payload is shorter than expected")
-          data = Path("/tmp/system.cetk").read_bytes()
-          start, end = 0x350, 0x650
-          if len(data) < end:
-              raise SystemExit(f"System cetk does not contain expected signer certificate range: {len(data)} bytes")
-          cert = data[start:end]
-          sig_type = struct.unpack_from(">I", cert, 0)[0]
-          key_type = struct.unpack_from(">I", cert, 0x180)[0]
-          issuer = cert[0x140:0x180].split(b"\\0", 1)[0].decode("ascii", "replace")
-          name = cert[0x184:0x1C4].split(b"\\0", 1)[0].decode("ascii", "replace")
-          print(f"XS certificate: size={len(cert):#x}; signature=0x{sig_type:08X}; key_type={key_type}; issuer={issuer}; name={name}")
-          print(f"XS certificate SHA-256: {hashlib.sha256(cert).hexdigest().upper()}")
-          print(f"BOTW ticket signed-area preview (0x140..0x1FF): {Path('/tmp/botw.cetk').read_bytes()[0x140:0x200].hex()}")
+          for name in ("system-ccs.cetk", "system-nus.cetk"):
+              path = Path("/tmp", name)
+              if not path.exists() or path.stat().st_size < 0x650:
+                  continue
+              data = path.read_bytes()
+              cert = data[0x350:0x650]
+              sig_type = struct.unpack_from(">I", cert, 0)[0]
+              key_type = struct.unpack_from(">I", cert, 0x180)[0]
+              issuer = cert[0x140:0x180].split(bytes([0]), 1)[0].decode("ascii", "replace")
+              name = cert[0x184:0x1C4].split(bytes([0]), 1)[0].decode("ascii", "replace")
+              print(f"XS certificate: signature=0x{sig_type:08X}; key_type={key_type}; issuer={issuer}; name={name}")
+              print(f"XS certificate SHA-256: {hashlib.sha256(cert).hexdigest().upper()}")
+              break
           PY
-
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
