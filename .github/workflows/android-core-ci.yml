@@ -347,7 +347,8 @@ jobs:
           if struct.unpack_from(">I",system,0)[0] != 0x00010004: raise SystemExit("Unexpected ticket signature type")
           ticket_issuer = system[0x140:0x180].split(b"\0",1)[0].decode("ascii","replace")
           if ticket_issuer != "Root-CA00000003-XS0000000c": raise SystemExit(f"Unexpected ticket issuer: {ticket_issuer}")
-          verify("System ticket signed by trusted XS key",xs,0x1C8,system[0x140:0x2A4],system[4:0x104])
+          # Wii U eTicket v0 body is 0x220 bytes (Cemu ETicketFileHeaderWiiU layout).
+          verify("System ticket signed by trusted XS key",xs,0x1C8,system[0x140:0x220],system[4:0x104])
           PY
       - name: Set up Java
         uses: actions/setup-java@v4
