@@ -163,9 +163,9 @@ jobs:
               return bytes([tag]) + der_len(len(value)) + value
 
           def der_int(value):
-              value = value.lstrip(b"\\0") or b"\\0"
+              value = value.lstrip(b"\0") or b"\0"
               if value[0] & 0x80:
-                  value = b"\\0" + value
+                  value = b"\0" + value
               return der(0x02, value)
 
           def rsa_public_pem(cert, modulus_offset):
@@ -176,9 +176,9 @@ jobs:
               rsa_key = der(0x30, der_int(modulus) + der_int(exponent.to_bytes((exponent.bit_length()+7)//8, "big")))
               rsa_oid = bytes.fromhex("06092a864886f70d010101")
               algorithm = der(0x30, rsa_oid + der(0x05, b""))
-              spki = der(0x30, algorithm + der(0x03, b"\\0" + rsa_key))
+              spki = der(0x30, algorithm + der(0x03, b"\0" + rsa_key))
               encoded = base64.b64encode(spki).decode("ascii")
-              return "-----BEGIN PUBLIC KEY-----\\n" + "\\n".join(encoded[i:i+64] for i in range(0, len(encoded), 64)) + "\\n-----END PUBLIC KEY-----\\n"
+              return "-----BEGIN PUBLIC KEY-----\n" + "\n".join(encoded[i:i+64] for i in range(0, len(encoded), 64)) + "\n-----END PUBLIC KEY-----\n"
 
           def verify_rsa_sha256(label, signer_cert, modulus_offset, signed_data, signature):
               with tempfile.TemporaryDirectory() as tmp:
