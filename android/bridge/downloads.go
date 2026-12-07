@@ -114,12 +114,16 @@ func (e *Engine) QueueJSON() string {
 	progress := downloads.progress
 	downloads.mu.Unlock()
 
+	progress.control.Lock()
+	paused, cancelled := progress.paused, progress.cancelled
+	progress.control.Unlock()
+
 	progress.mu.Lock()
 	snapshot := androidQueueSnapshot{
 		Items:           items,
 		Running:         running,
-		Paused:          progress.paused,
-		Cancelled:       progress.cancelled,
+		Paused:          paused,
+		Cancelled:       cancelled,
 		CurrentTitle:    progress.title,
 		CurrentFile:     progress.currentFile,
 		BytesDownloaded: progress.totalDownloaded,
@@ -324,9 +328,8 @@ func (p *androidProgress) SetCancelled() {
 	p.cancelled = true
 	p.paused = false
 	p.cond.Broadcast()
-	done := p.done
+	p.cancelOnce.Do(func() { close(p.done) })
 	p.control.Unlock()
-	p.cancelOnce.Do(func() { close(done) })
 }
 
 func (p *androidProgress) Done() <-chan struct{} {
