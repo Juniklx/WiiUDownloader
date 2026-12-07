@@ -10,9 +10,9 @@ import (
 
 func sampleCatalogJSON() string {
 	return `[
-		{"Name":"The Legend of Zelda: Breath of the Wild","TitleID":1407385627607040,"Region":2,"Key":0,"Category":0,"Version":160},
-		{"Name":"Zelda Breath of the Wild Update","TitleID":1407428577282048,"Region":2,"Key":0,"Category":1,"Version":208},
-		{"Name":"Mario Kart 8","TitleID":1407385627608000,"Region":4,"Key":0,"Category":0,"Version":64}
+		{"Name":"The Legend of Zelda: Breath of the Wild","TitleID":1407375153037312,"Region":2,"Key":0,"Category":0,"Version":160},
+		{"Name":"Zelda Breath of the Wild Update","TitleID":1407435282579456,"Region":2,"Key":0,"Category":1,"Version":208},
+		{"Name":"Mario Kart 8","TitleID":1407375153038312,"Region":4,"Key":0,"Category":0,"Version":64}
 	]`
 }
 
