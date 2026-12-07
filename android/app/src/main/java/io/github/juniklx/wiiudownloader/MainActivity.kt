@@ -259,8 +259,13 @@ private fun TitleCard(title: TitleItem) {
                 text = "Title ID: ${title.titleId}",
                 style = MaterialTheme.typography.bodySmall
             )
+            val versionLabel = if (title.version == 0) {
+                "Mais recente"
+            } else {
+                "versão ${title.version}"
+            }
             Text(
-                text = "${title.categoryName} · ${title.regionName} · versão ${title.version}",
+                text = "${title.categoryName} · ${title.regionName} · $versionLabel",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
