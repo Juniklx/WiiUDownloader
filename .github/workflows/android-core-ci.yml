@@ -305,8 +305,8 @@ jobs:
           def der(tag, value): return bytes([tag]) + der_len(len(value)) + value
           
           def der_int(value):
-              value = value.lstrip(b"\\0") or b"\\0"
-              if value[0] & 0x80: value = b"\\0" + value
+              value = value.lstrip(b"\0") or b"\0"
+              if value[0] & 0x80: value = b"\0" + value
               return der(2, value)
           
           def public_pem(cert, offset):
@@ -316,9 +316,9 @@ jobs:
                   raise SystemExit("Invalid RSA-2048 public key")
               rsa_key = der(0x30, der_int(modulus) + der_int(exponent.to_bytes((exponent.bit_length()+7)//8,"big")))
               algorithm = der(0x30, bytes.fromhex("06092a864886f70d010101") + der(5,b""))
-              spki = der(0x30, algorithm + der(3,b"\\0"+rsa_key))
+              spki = der(0x30, algorithm + der(3,b"\0"+rsa_key))
               encoded = base64.b64encode(spki).decode()
-              return "-----BEGIN PUBLIC KEY-----\\n" + "\\n".join(encoded[i:i+64] for i in range(0,len(encoded),64)) + "\\n-----END PUBLIC KEY-----\\n"
+              return "-----BEGIN PUBLIC KEY-----\n" + "\n".join(encoded[i:i+64] for i in range(0,len(encoded),64)) + "\n-----END PUBLIC KEY-----\n"
           
           def verify(label, cert, offset, signed, signature):
               with tempfile.TemporaryDirectory() as tmp:
@@ -338,14 +338,14 @@ jobs:
           system = Path("/tmp/system-ccs.cetk").read_bytes()
           if len(system) != 0xA50: raise SystemExit(f"Unexpected system cetk length: {len(system):#x}")
           xs = system[0x350:0x650]
-          issuer = xs[0x140:0x180].split(b"\\0",1)[0].decode("ascii","replace")
-          name = xs[0x184:0x1C4].split(b"\\0",1)[0].decode("ascii","replace")
+          issuer = xs[0x140:0x180].split(b"\0",1)[0].decode("ascii","replace")
+          name = xs[0x184:0x1C4].split(b"\0",1)[0].decode("ascii","replace")
           if struct.unpack_from(">I",xs,0)[0] != 0x00010004 or struct.unpack_from(">I",xs,0x180)[0] != 1 or issuer != "Root-CA00000003" or name != "XS0000000c":
               raise SystemExit(f"Unexpected XS signer certificate: {issuer}/{name}")
           print("XS certificate SHA-256:",hashlib.sha256(xs).hexdigest().upper())
           verify("XS certificate signed by pinned CA",ca,0x2C8,xs[0x140:],xs[4:0x104])
           if struct.unpack_from(">I",system,0)[0] != 0x00010004: raise SystemExit("Unexpected ticket signature type")
-          ticket_issuer = system[0x140:0x180].split(b"\\0",1)[0].decode("ascii","replace")
+          ticket_issuer = system[0x140:0x180].split(b"\0",1)[0].decode("ascii","replace")
           if ticket_issuer != "Root-CA00000003-XS0000000c": raise SystemExit(f"Unexpected ticket issuer: {ticket_issuer}")
           verify("System ticket signed by trusted XS key",xs,0x1C8,system[0x140:0x2A4],system[4:0x104])
           PY
