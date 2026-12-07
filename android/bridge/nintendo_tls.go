@@ -3,7 +3,7 @@ package bridge
 import (
 	"crypto/tls"
 	"crypto/x509"
-	"embed"
+	_ "embed"
 	"encoding/asn1"
 	"encoding/pem"
 	"fmt"
