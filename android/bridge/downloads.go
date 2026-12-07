@@ -249,7 +249,7 @@ func (e *Engine) ClearCompletedQueue() error {
 
 func safePathPart(value string) string {
 	value = strings.TrimSpace(value)
-	replacer := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "*", "_", "?", "_", "\" , "_", "<", "_", ">", "_", "|", "_")
+	replacer := strings.NewReplacer("/", "_", `\\`, "_", ":", "_", "*", "_", "?", "_", `"`, "_", "<", "_", ">", "_", "|", "_")
 	value = replacer.Replace(value)
 	if value == "" || value == "." || value == ".." {
 		return "WiiU title"
