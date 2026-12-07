@@ -546,7 +546,7 @@ func DownloadTitleContents(titleID, outputDirectory string, version int, content
 	}
 
 	outputDir := strings.TrimRight(outputDirectory, "/\\")
-	baseURL := fmt.Sprintf("https://ccs.c.shop.nintendowifi.net/ccs/download/%s", titleID)
+	baseURL := fmt.Sprintf("https://ccs.wup.shop.nintendo.net/ccs/download/%s", titleID)
 
 	if err := os.MkdirAll(outputDir, downloadStateDirPerm); err != nil {
 		return err
