@@ -46,3 +46,8 @@ app.log
 
 .smoke
 result
+
+# Android build outputs
+android/.gradle/
+android/**/build/
+android/app/libs/*.aar
