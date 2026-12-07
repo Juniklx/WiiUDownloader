@@ -11,9 +11,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -146,7 +147,10 @@ private fun CatalogScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
             Text("Categoria", style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 CategoryFilter("Todos", -1, selectedCategory) { selectedCategory = it }
                 CategoryFilter("Jogos", 0, selectedCategory) { selectedCategory = it }
                 CategoryFilter("Updates", 1, selectedCategory) { selectedCategory = it }
@@ -251,11 +255,11 @@ private fun TitleCard(title: TitleItem) {
                 text = "Title ID: ${title.titleId}",
                 style = MaterialTheme.typography.bodySmall
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AssistChip(onClick = {}, label = { Text(title.categoryName) })
-                AssistChip(onClick = {}, label = { Text(title.regionName) })
-                AssistChip(onClick = {}, label = { Text("v${title.version}") })
-            }
+            Text(
+                text = "${title.categoryName} · ${title.regionName} · versão ${title.version}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Text(
                 text = title.kind,
                 style = MaterialTheme.typography.labelSmall,
