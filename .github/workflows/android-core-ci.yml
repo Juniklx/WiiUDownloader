@@ -90,8 +90,11 @@ jobs:
           curl --fail --silent --show-error --location --max-time 60 "$URL" -o /tmp/botw.tmd
           test -s /tmp/botw.tmd
           python3 - <<'PY'
+          import base64
           import hashlib
           import struct
+          import subprocess
+          import tempfile
           from pathlib import Path
 
           data = Path("/tmp/botw.tmd").read_bytes()
@@ -144,6 +147,60 @@ jobs:
 
           cert_fields("CP signer", cp, 0x140, 0x180, 0x184, 0x00010004, 1, "Root-CA00000003", "CP0000000b")
           cert_fields("CA authority", ca, 0x240, 0x280, 0x284, 0x00010003, 1, "Root", "CA00000003")
+
+          # Verify the TMD signature with the embedded CP key and the CP
+          # certificate signature with the embedded CA key. This proves
+          # internal signature consistency, but NOT the root trust anchor:
+          # the CA certificate's RSA-4096 signature still needs the
+          # independently trusted Nintendo Root public key.
+          def der_len(n):
+              if n < 0x80:
+                  return bytes([n])
+              raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
+              return bytes([0x80 | len(raw)]) + raw
+
+          def der(tag, value):
+              return bytes([tag]) + der_len(len(value)) + value
+
+          def der_int(value):
+              value = value.lstrip(b"\\0") or b"\\0"
+              if value[0] & 0x80:
+                  value = b"\\0" + value
+              return der(0x02, value)
+
+          def rsa_public_pem(cert, modulus_offset):
+              modulus = cert[modulus_offset:modulus_offset + 0x100]
+              exponent = int.from_bytes(cert[modulus_offset + 0x100:modulus_offset + 0x104], "big")
+              if len(modulus) != 0x100 or exponent not in (3, 65537):
+                  raise SystemExit("Invalid RSA-2048 public key fields")
+              rsa_key = der(0x30, der_int(modulus) + der_int(exponent.to_bytes((exponent.bit_length()+7)//8, "big")))
+              rsa_oid = bytes.fromhex("06092a864886f70d010101")
+              algorithm = der(0x30, rsa_oid + der(0x05, b""))
+              spki = der(0x30, algorithm + der(0x03, b"\\0" + rsa_key))
+              encoded = base64.b64encode(spki).decode("ascii")
+              return "-----BEGIN PUBLIC KEY-----\\n" + "\\n".join(encoded[i:i+64] for i in range(0, len(encoded), 64)) + "\\n-----END PUBLIC KEY-----\\n"
+
+          def verify_rsa_sha256(label, signer_cert, modulus_offset, signed_data, signature):
+              with tempfile.TemporaryDirectory() as tmp:
+                  root = Path(tmp)
+                  key_file = root / "pub.pem"
+                  data_file = root / "signed.bin"
+                  sig_file = root / "signature.bin"
+                  key_file.write_text(rsa_public_pem(signer_cert, modulus_offset))
+                  data_file.write_bytes(signed_data)
+                  sig_file.write_bytes(signature)
+                  result = subprocess.run(
+                      ["openssl", "dgst", "-sha256", "-verify", str(key_file),
+                       "-signature", str(sig_file), str(data_file)],
+                      text=True, capture_output=True,
+                  )
+                  if result.returncode:
+                      raise SystemExit(f"{label} signature verification failed: {result.stdout}{result.stderr}")
+                  print(f"{label}: RSA-2048/SHA-256 signature VALID")
+
+          verify_rsa_sha256("BOTW TMD", cp, 0x1C8, data[0x140:content_end], data[4:0x104])
+          verify_rsa_sha256("CP certificate", ca, 0x2C8, cp[0x140:], cp[4:0x104])
+          print("Root CA signature: NOT YET VERIFIED (trusted Nintendo Root key unavailable)")
           PY
 
       - name: Set up Java
