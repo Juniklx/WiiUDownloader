@@ -67,6 +67,19 @@ jobs:
           timeout 20 openssl s_client -connect "${HOST}:443" -servername "${HOST}" -tls1_2 -cipher 'AES128-SHA' -CAfile android/bridge/nintendo-ca-g3.pem -verify_return_error -verify_hostname "${HOST}" -brief </dev/null 2>&1 || true
           echo "=== TLS 1.3 probe ==="
           timeout 20 openssl s_client -connect "${HOST}:443" -servername "${HOST}" -tls1_3 -CAfile android/bridge/nintendo-ca-g3.pem -verify_return_error -verify_hostname "${HOST}" -brief </dev/null 2>&1 || true
+          echo "=== Official Wii U cached HTTP content prefix ==="
+          for URL in \
+            "http://nus.cdn.wup.shop.nintendo.net/ccs/download/00050000101C9500/tmd" \
+            "http://ccs.wup.shop.nintendo.net/ccs/download/00050000101C9500/tmd"; do
+            echo "Testing $URL"
+            curl --connect-timeout 10 --max-time 20 --silent --show-error --location \
+              --output /tmp/wiiu-tmd-probe.bin --write-out 'HTTP %{http_code}; bytes %{size_download}; final %{url_effective}\n' "$URL" || true
+            if test -s /tmp/wiiu-tmd-probe.bin; then
+              file /tmp/wiiu-tmd-probe.bin
+              wc -c /tmp/wiiu-tmd-probe.bin
+            fi
+            rm -f /tmp/wiiu-tmd-probe.bin
+          done
           exit 0
 
       - name: Set up Java
