@@ -347,8 +347,24 @@ jobs:
           if struct.unpack_from(">I",system,0)[0] != 0x00010004: raise SystemExit("Unexpected ticket signature type")
           ticket_issuer = system[0x140:0x180].split(b"\0",1)[0].decode("ascii","replace")
           if ticket_issuer != "Root-CA00000003-XS0000000c": raise SystemExit(f"Unexpected ticket issuer: {ticket_issuer}")
-          # Wii U eTicket v0 body is 0x220 bytes (Cemu ETicketFileHeaderWiiU layout).
-          verify("System ticket signed by trusted XS key",xs,0x1C8,system[0x140:0x220],system[4:0x104])
+          # Cemu documents ticket v0 as SHA-1 and v1 as SHA-256.
+          # The fixed Wii U ticket header is 0x220 bytes; v1 extensions follow it.
+          ticket_format = system[0x1BC]
+          if ticket_format == 0:
+              ticket_digest = "sha1"
+          elif ticket_format == 1:
+              ticket_digest = "sha256"
+          else:
+              raise SystemExit(f"Unsupported Wii U ticket format: {ticket_format}")
+          with tempfile.TemporaryDirectory() as tmp:
+              key, msg, sig = Path(tmp)/"key.pem", Path(tmp)/"ticket.bin", Path(tmp)/"ticket.sig"
+              key.write_text(public_pem(xs,0x1C8))
+              msg.write_bytes(system[0x140:0x220])
+              sig.write_bytes(system[4:0x104])
+              result = subprocess.run(["openssl","dgst","-"+ticket_digest,"-verify",str(key),"-signature",str(sig),str(msg)],text=True,capture_output=True)
+              if result.returncode:
+                  raise SystemExit(f"System ticket {ticket_digest.upper()} signature verification failed: {result.stdout}{result.stderr}")
+              print(f"System ticket signed by trusted XS key: {ticket_digest.upper()} VALID")
           PY
       - name: Set up Java
         uses: actions/setup-java@v4
