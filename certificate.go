@@ -26,7 +26,7 @@ func getDefaultCert(progressReporter ProgressReporter, client *http.Client) ([]b
 		return cetkData[CETK_CERT_START_OFFSET : CETK_CERT_START_OFFSET+CETK_CERT_SIZE], nil
 	}
 	cetkDir := path.Join(os.TempDir(), "cetk")
-	if err := downloadFile(progressReporter, client, "https://ccs.c.shop.nintendowifi.net/ccs/download/000500101000400a/cetk", cetkDir, true); err != nil {
+	if err := downloadFile(progressReporter, client, "https://ccs.wup.shop.nintendo.net/ccs/download/000500101000400a/cetk", cetkDir, true); err != nil {
 		return nil, err
 	}
 	data, err := os.ReadFile(cetkDir)
