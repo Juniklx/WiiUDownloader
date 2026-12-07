@@ -47,6 +47,23 @@ jobs:
           grep -q 'TitleDatabase' db.go
           echo "Embedded title database generated successfully."
 
+      - name: Diagnose Wii U CDN TLS certificate
+        shell: bash
+        run: |
+          set +e
+          HOST="ccs.wup.shop.nintendo.net"
+          timeout 25 openssl s_client -connect "${HOST}:443" -servername "${HOST}" -showcerts </dev/null > /tmp/wiiu-cdn-tls.txt 2>&1
+          awk '/-----BEGIN CERTIFICATE-----/ { capture=1 } capture { print } /-----END CERTIFICATE-----/ { exit }' /tmp/wiiu-cdn-tls.txt > /tmp/wiiu-cdn-leaf.pem
+          if grep -q "BEGIN CERTIFICATE" /tmp/wiiu-cdn-leaf.pem; then
+            openssl x509 -in /tmp/wiiu-cdn-leaf.pem -noout -subject -issuer -serial -dates -ext subjectAltName
+            openssl x509 -in /tmp/wiiu-cdn-leaf.pem -noout -checkhost "${HOST}"
+          else
+            echo "The endpoint did not present a leaf certificate."
+            cat /tmp/wiiu-cdn-tls.txt
+          fi
+          timeout 25 openssl s_client -connect "${HOST}:443" -servername "${HOST}" -verify_return_error -verify_hostname "${HOST}" </dev/null 2>&1 | tail -n 35
+          exit 0
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
