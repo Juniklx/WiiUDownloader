@@ -1,3 +1,4 @@
+# Rebuild requested after Android CETK resume-path permission fix.
 name: Android port - ARM64 bridge and APK
 
 on:
