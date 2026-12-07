@@ -135,6 +135,17 @@ jobs:
           if len(cp) != 0x300 or len(ca) != 0x400:
               raise SystemExit(f"Certificate chain truncated: CP={len(cp):#x}, CA={len(ca):#x}")
 
+          # GodMode9 pins the complete retail Wii U TMD certificate bundle
+          # (CP signer followed by Root-CA00000003) by this SHA-256 digest.
+          # This independently anchors the embedded CA certificate without
+          # trusting the CDN response that supplied the TMD.
+          cert_bundle = cp + ca
+          expected_bundle_sha256 = "915F773A0782D427C4CEF5492533E8ECF6FEA1EB8CCF596E69BA2A388D738AE1"
+          actual_bundle_sha256 = hashlib.sha256(cert_bundle).hexdigest().upper()
+          print(f"Retail Wii U TMD certificate bundle SHA-256: {actual_bundle_sha256}")
+          if actual_bundle_sha256 != expected_bundle_sha256:
+              raise SystemExit("Certificate bundle does not match the independently pinned retail Wii U bundle")
+
           def cert_fields(label, cert, issuer_offset, key_type_offset, name_offset, expected_sig, expected_key_type, expected_issuer, expected_name):
               sig_type = struct.unpack_from(">I", cert, 0)[0]
               key_type = struct.unpack_from(">I", cert, key_type_offset)[0]
@@ -241,8 +252,9 @@ jobs:
           except SystemExit:
               print("TMD signed header: signature mismatch")
           if not tmd_valid:
-              print("WARNING: TMD signature not verified; do not trust this TMD yet")
-          print("Root CA signature: NOT YET VERIFIED (trusted Nintendo Root key unavailable)")
+              raise SystemExit("TMD signature verification failed")
+          print("Retail Wii U certificate bundle: TRUSTED (pinned SHA-256 matches GodMode9)")
+          print("TMD signature and certificate chain: VALID")
           PY
 
       - name: Set up Java
