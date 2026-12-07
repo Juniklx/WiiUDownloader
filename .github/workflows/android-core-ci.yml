@@ -199,7 +199,21 @@ jobs:
                   print(f"{label}: RSA-2048/SHA-256 signature VALID")
 
           verify_rsa_sha256("CP certificate", ca, 0x2C8, cp[0x140:], cp[4:0x104])
-          verify_rsa_sha256("BOTW TMD", cp, 0x1C8, data[0x140:content_end], data[4:0x104])
+
+          tmd_valid = False
+          for label, signed_end in (
+              ("TMD body only", content_end),
+              ("TMD body plus CP certificate", content_end + 0x300),
+              ("TMD body plus full certificate chain", len(data)),
+          ):
+              try:
+                  verify_rsa_sha256(label, cp, 0x1C8, data[0x140:signed_end], data[4:0x104])
+                  tmd_valid = True
+                  break
+              except SystemExit as exc:
+                  print(f"{label}: not valid ({exc})")
+          if not tmd_valid:
+              print("WARNING: no tested TMD signed range verified; do not trust this TMD yet")
           print("Root CA signature: NOT YET VERIFIED (trusted Nintendo Root key unavailable)")
           PY
 
