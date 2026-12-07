@@ -1,0 +1,389 @@
+package bridge
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	wiiudownloader "github.com/Xpl0itU/WiiUDownloader"
+)
+
+type androidQueueItem struct {
+	TitleID string `json:"titleId"`
+	Name    string `json:"name"`
+	Version int    `json:"version"`
+	State   string `json:"state"`
+	Error   string `json:"error,omitempty"`
+}
+
+type androidQueueSnapshot struct {
+	Items            []androidQueueItem `json:"items"`
+	Running          bool               `json:"running"`
+	Paused           bool               `json:"paused"`
+	Cancelled        bool               `json:"cancelled"`
+	CurrentTitle     string             `json:"currentTitle"`
+	CurrentFile      string             `json:"currentFile"`
+	BytesDownloaded  int64              `json:"bytesDownloaded"`
+	BytesTotal       int64              `json:"bytesTotal"`
+	Decryption       float64            `json:"decryption"`
+}
+
+type androidDownloadManager struct {
+	mu       sync.Mutex
+	items    []androidQueueItem
+	running  bool
+	progress *androidProgress
+}
+
+var downloads = &androidDownloadManager{
+	items:    make([]androidQueueItem, 0),
+	progress: newAndroidProgress(),
+}
+
+// AddToQueue adds catalog titles by hexadecimal Title ID. Duplicate IDs are ignored.
+func (e *Engine) AddToQueue(titleIDsJSON string) error {
+	var ids []string
+	if err := json.Unmarshal([]byte(titleIDsJSON), &ids); err != nil {
+		return fmt.Errorf("decode selected title IDs: %w", err)
+	}
+	if len(ids) == 0 {
+		return fmt.Errorf("select at least one title")
+	}
+
+	entries := make([]androidQueueItem, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, rawID := range ids {
+		id := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(rawID, "0x"), "0X"))
+		parsed, err := strconv.ParseUint(id, 16, 64)
+		if err != nil {
+			return fmt.Errorf("invalid Title ID %q: %w", rawID, err)
+		}
+		entry := wiiudownloader.GetTitleEntryFromTid(parsed)
+		if entry.TitleID == 0 {
+			return fmt.Errorf("Title ID %016X is not in the catalog", parsed)
+		}
+		normalizedID := fmt.Sprintf("%016X", parsed)
+		if _, ok := seen[normalizedID]; ok {
+			continue
+		}
+		seen[normalizedID] = struct{}{}
+		version := entry.Version
+		// Catalog version 0 is the database's "latest" sentinel. Exact v0 is
+		// represented by the core's VersionLatest constant being -1 vs >= 0.
+		if version == 0 {
+			version = wiiudownloader.VersionLatest
+		}
+		entries = append(entries, androidQueueItem{
+			TitleID: normalizedID,
+			Name:    entry.Name,
+			Version: version,
+			State:   "queued",
+		})
+	}
+
+	downloads.mu.Lock()
+	defer downloads.mu.Unlock()
+	if downloads.running {
+		return fmt.Errorf("cannot change the queue while downloads are running")
+	}
+	existing := make(map[string]struct{}, len(downloads.items))
+	for _, item := range downloads.items {
+		existing[item.TitleID] = struct{}{}
+	}
+	for _, item := range entries {
+		if _, ok := existing[item.TitleID]; ok {
+			continue
+		}
+		downloads.items = append(downloads.items, item)
+		existing[item.TitleID] = struct{}{}
+	}
+	return nil
+}
+
+// QueueJSON returns the current queue and transfer progress as JSON.
+func (e *Engine) QueueJSON() string {
+	downloads.mu.Lock()
+	items := append([]androidQueueItem(nil), downloads.items...)
+	running := downloads.running
+	progress := downloads.progress
+	downloads.mu.Unlock()
+
+	progress.mu.Lock()
+	snapshot := androidQueueSnapshot{
+		Items:           items,
+		Running:         running,
+		Paused:          progress.paused,
+		Cancelled:       progress.cancelled,
+		CurrentTitle:    progress.title,
+		CurrentFile:     progress.currentFile,
+		BytesDownloaded: progress.totalDownloaded,
+		BytesTotal:      progress.totalSize,
+		Decryption:      progress.decryption,
+	}
+	for _, value := range progress.fileProgress {
+		snapshot.BytesDownloaded += value
+	}
+	progress.mu.Unlock()
+
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		return "{\"items\":[]}"
+	}
+	return string(encoded)
+}
+
+// StartDownloads processes queued titles sequentially. Call it from a background
+// goroutine; QueueJSON and the pause/cancel controls remain available meanwhile.
+func (e *Engine) StartDownloads(outputDirectory string) error {
+	root := strings.TrimSpace(outputDirectory)
+	if root == "" {
+		return fmt.Errorf("download directory is empty")
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return fmt.Errorf("create download directory: %w", err)
+	}
+
+	downloads.mu.Lock()
+	if downloads.running {
+		downloads.mu.Unlock()
+		return fmt.Errorf("downloads are already running")
+	}
+	pending := make([]int, 0, len(downloads.items))
+	for i, item := range downloads.items {
+		if item.State == "queued" || item.State == "failed" {
+			pending = append(pending, i)
+		}
+	}
+	if len(pending) == 0 {
+		downloads.mu.Unlock()
+		return fmt.Errorf("the download queue is empty")
+	}
+	downloads.running = true
+	progress := downloads.progress
+	progress.beginRun()
+	downloads.mu.Unlock()
+
+	defer func() {
+		downloads.mu.Lock()
+		downloads.running = false
+		downloads.mu.Unlock()
+	}()
+
+	client := &http.Client{Timeout: 0}
+	for _, index := range pending {
+		if progress.Cancelled() {
+			break
+		}
+
+		downloads.mu.Lock()
+		item := downloads.items[index]
+		downloads.items[index].State = "downloading"
+		downloads.items[index].Error = ""
+		downloads.mu.Unlock()
+
+		id, err := strconv.ParseUint(item.TitleID, 16, 64)
+		if err != nil {
+			err = fmt.Errorf("invalid queued Title ID: %w", err)
+		} else {
+			suffix := fmt.Sprintf("%s [%s] [%s]", safePathPart(item.Name), wiiudownloader.GetFormattedKind(id), item.TitleID)
+			if item.Version >= 0 {
+				suffix += fmt.Sprintf(" [v%d]", item.Version)
+			}
+			target := filepath.Join(root, suffix)
+			err = wiiudownloader.DownloadTitle(item.TitleID, target, item.Version, false, progress, false, client, "")
+		}
+
+		downloads.mu.Lock()
+		switch {
+		case progress.Cancelled():
+			downloads.items[index].State = "cancelled"
+		case err != nil:
+			downloads.items[index].State = "failed"
+			downloads.items[index].Error = err.Error()
+		default:
+			downloads.items[index].State = "done"
+		}
+		downloads.mu.Unlock()
+	}
+	return nil
+}
+
+// PauseDownloads pauses the active transfer at the next safe checkpoint.
+func (e *Engine) PauseDownloads() {
+	downloads.progress.setPaused(true)
+}
+
+// ResumeDownloads resumes a paused transfer.
+func (e *Engine) ResumeDownloads() {
+	downloads.progress.setPaused(false)
+}
+
+// CancelDownloads cancels the active transfer while preserving resumable partial files.
+func (e *Engine) CancelDownloads() {
+	downloads.progress.SetCancelled()
+}
+
+// ClearCompletedQueue removes completed and cancelled queue entries. Failed and queued
+// entries remain available for another attempt.
+func (e *Engine) ClearCompletedQueue() error {
+	downloads.mu.Lock()
+	defer downloads.mu.Unlock()
+	if downloads.running {
+		return fmt.Errorf("cannot clear the queue while downloads are running")
+	}
+	remaining := downloads.items[:0]
+	for _, item := range downloads.items {
+		if item.State != "done" && item.State != "cancelled" {
+			remaining = append(remaining, item)
+		}
+	}
+	downloads.items = remaining
+	return nil
+}
+
+func safePathPart(value string) string {
+	value = strings.TrimSpace(value)
+	replacer := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "*", "_", "?", "_", "\" , "_", "<", "_", ">", "_", "|", "_")
+	value = replacer.Replace(value)
+	if value == "" || value == "." || value == ".." {
+		return "WiiU title"
+	}
+	return value
+}
+
+type androidProgress struct {
+	mu            sync.Mutex
+	control       sync.Mutex
+	cond          *sync.Cond
+	title         string
+	currentFile   string
+	cancelled     bool
+	paused        bool
+	done          chan struct{}
+	cancelOnce    sync.Once
+	totalSize     int64
+	totalDownloaded int64
+	fileProgress  map[string]int64
+	decryption    float64
+	startTime     time.Time
+}
+
+func newAndroidProgress() *androidProgress {
+	p := &androidProgress{done: make(chan struct{}), fileProgress: make(map[string]int64)}
+	p.cond = sync.NewCond(&p.control)
+	return p
+}
+
+func (p *androidProgress) beginRun() {
+	p.control.Lock()
+	p.cancelled = false
+	p.paused = false
+	p.done = make(chan struct{})
+	p.cancelOnce = sync.Once{}
+	p.cond.Broadcast()
+	p.control.Unlock()
+	p.ResetTotals()
+}
+
+func (p *androidProgress) SetGameTitle(title string) {
+	p.mu.Lock()
+	p.title = title
+	p.mu.Unlock()
+}
+
+func (p *androidProgress) UpdateDownloadProgress(downloaded int64, filename string) {
+	if downloaded <= 0 { return }
+	p.mu.Lock()
+	p.currentFile = filename
+	if _, ok := p.fileProgress[filename]; ok {
+		p.fileProgress[filename] += downloaded
+	}
+	p.mu.Unlock()
+}
+
+func (p *androidProgress) UpdateDecryptionProgress(progress float64) {
+	p.mu.Lock()
+	p.decryption = progress
+	p.mu.Unlock()
+}
+
+func (p *androidProgress) Cancelled() bool {
+	p.control.Lock()
+	defer p.control.Unlock()
+	return p.cancelled
+}
+
+func (p *androidProgress) SetCancelled() {
+	p.control.Lock()
+	p.cancelled = true
+	p.paused = false
+	p.cond.Broadcast()
+	done := p.done
+	p.control.Unlock()
+	p.cancelOnce.Do(func() { close(done) })
+}
+
+func (p *androidProgress) Done() <-chan struct{} {
+	p.control.Lock()
+	defer p.control.Unlock()
+	return p.done
+}
+
+func (p *androidProgress) WaitIfPaused() bool {
+	p.control.Lock()
+	defer p.control.Unlock()
+	for p.paused && !p.cancelled { p.cond.Wait() }
+	return !p.cancelled
+}
+
+func (p *androidProgress) setPaused(paused bool) {
+	p.control.Lock()
+	if !p.cancelled {
+		p.paused = paused
+		if !paused { p.cond.Broadcast() }
+	}
+	p.control.Unlock()
+}
+
+func (p *androidProgress) SetDownloadSize(size int64) {
+	p.mu.Lock()
+	p.totalSize = size
+	p.mu.Unlock()
+}
+
+func (p *androidProgress) ResetTotals() {
+	p.mu.Lock()
+	p.totalSize = 0
+	p.totalDownloaded = 0
+	p.fileProgress = make(map[string]int64)
+	p.currentFile = ""
+	p.decryption = 0
+	p.startTime = time.Time{}
+	p.mu.Unlock()
+}
+
+func (p *androidProgress) MarkFileAsDone(filename string) {
+	p.mu.Lock()
+	p.totalDownloaded += p.fileProgress[filename]
+	delete(p.fileProgress, filename)
+	p.mu.Unlock()
+}
+
+func (p *androidProgress) SetTotalDownloadedForFile(filename string, downloaded int64) {
+	p.mu.Lock()
+	p.fileProgress[filename] = downloaded
+	p.currentFile = filename
+	p.mu.Unlock()
+}
+
+func (p *androidProgress) SetStartTime(startTime time.Time) {
+	p.mu.Lock()
+	p.startTime = startTime
+	p.mu.Unlock()
+}
