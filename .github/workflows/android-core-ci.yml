@@ -82,6 +82,64 @@ jobs:
           done
           exit 0
 
+      - name: Audit official BOTW TMD signature and embedded certificates
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="http://nus.cdn.wup.shop.nintendo.net/ccs/download/00050000101C9500/tmd"
+          curl --fail --silent --show-error --location --max-time 60 "$URL" -o /tmp/botw.tmd
+          test -s /tmp/botw.tmd
+          python3 - <<'PY'
+          import hashlib
+          import struct
+          from pathlib import Path
+
+          data = Path("/tmp/botw.tmd").read_bytes()
+          if len(data) < 0xB04:
+              raise SystemExit(f"TMD too short: {len(data)} bytes")
+
+          sig_type = struct.unpack_from(">I", data, 0)[0]
+          if sig_type == 0x00010004:
+              sig_name = "RSA-2048/SHA-256"
+          elif sig_type == 0x00010001:
+              sig_name = "RSA-2048/SHA-1"
+          else:
+              sig_name = f"unknown (0x{sig_type:08X})"
+
+          title_id = struct.unpack_from(">Q", data, 0x18C)[0]
+          content_count = struct.unpack_from(">H", data, 0x1DE)[0]
+          issuer = data[0x140:0x180].split(b"\\0", 1)[0].decode("ascii", "replace")
+          if title_id != 0x00050000101C9500:
+              raise SystemExit(f"Unexpected Title ID: {title_id:016X}")
+          if content_count == 0 or content_count > 4096:
+              raise SystemExit(f"Invalid content count: {content_count}")
+
+          content_end = 0xB04 + (content_count - 1) * 0x30 + 0x30
+          if len(data) < content_end:
+              raise SystemExit("TMD content table is truncated")
+
+          print(f"TMD bytes: {len(data)}")
+          print(f"Signature type: 0x{sig_type:08X} ({sig_name})")
+          print(f"Signed issuer: {issuer}")
+          print(f"Title ID: {title_id:016X}")
+          print(f"Content count: {content_count}")
+          print(f"Content table ends at: 0x{content_end:X}")
+
+          # The parser in this project expects the two certificate blobs after
+          # the content table. Report their exact bytes/fingerprints before
+          # implementing any trust decision; do not treat them as trusted yet.
+          cert1 = data[content_end:content_end + 0x400]
+          cert2 = data[content_end + 0x400:content_end + 0x700]
+          for label, cert in (("TMD signer certificate", cert1), ("CA certificate", cert2)):
+              if len(cert) != (0x400 if label.startswith("TMD") else 0x300):
+                  raise SystemExit(f"{label} truncated: {len(cert)} bytes")
+              cert_sig = struct.unpack_from(">I", cert, 0)[0]
+              cert_issuer = cert[0x140:0x180].split(b"\\0", 1)[0].decode("ascii", "replace")
+              cert_name = cert[0x184:0x1C4].split(b"\\0", 1)[0].decode("ascii", "replace")
+              print(f"{label}: signature type 0x{cert_sig:08X}; issuer={cert_issuer}; name={cert_name}")
+              print(f"{label} SHA-256: {hashlib.sha256(cert).hexdigest().upper()}")
+          PY
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
