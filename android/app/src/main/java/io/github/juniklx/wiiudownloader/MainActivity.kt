@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -88,6 +89,7 @@ private fun CatalogScreen(
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(-1) }
     var selectedRegion by remember { mutableStateOf(0) }
+    var selectedTitles by remember { mutableStateOf(setOf<String>()) }
     var result by remember {
         mutableStateOf(CatalogResult(loading = catalogLoaded))
     }
@@ -176,6 +178,7 @@ private fun CatalogScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text("Resultados", style = MaterialTheme.typography.titleMedium)
+                Text("${selectedTitles.size} selecionados", style = MaterialTheme.typography.labelLarge)
                 Text(
                     text = if (result.loading) "Buscando…" else "${result.items.size} encontrados",
                     style = MaterialTheme.typography.labelLarge
@@ -207,7 +210,7 @@ private fun CatalogScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(result.items, key = { it.titleId }) { title ->
-                            TitleCard(title)
+                            TitleCard(title, selectedTitles.contains(title.titleId)) { checked -> selectedTitles = if (checked) selectedTitles + title.titleId else selectedTitles - title.titleId }
                         }
                     }
                 }
@@ -245,14 +248,16 @@ private fun RegionFilter(
 }
 
 @Composable
-private fun TitleCard(title: TitleItem) {
+private fun TitleCard(title: TitleItem, selected: Boolean, onSelectionChanged: (Boolean) -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         )
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Checkbox(checked = selected, onCheckedChange = onSelectionChanged)
+            Column(modifier = Modifier.weight(1f)) {
             Text(title.name, style = MaterialTheme.typography.titleSmall)
             Spacer(modifier = Modifier.height(4.dp))
             Text(
@@ -274,6 +279,7 @@ private fun TitleCard(title: TitleItem) {
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            }
         }
     }
 }
