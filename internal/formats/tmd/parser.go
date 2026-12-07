@@ -145,19 +145,31 @@ func parseCertificates(c *safebin.Cursor, m *Metadata, start, stride, count, has
 		}
 		return nil
 	}
-	if required || c.Remaining() >= 0x400 {
-		b, err := c.ReadBytes(0x400)
-		if err != nil {
-			return err
+	// Wii U NUS appends the CP signer certificate (RSA-2048, 0x300 bytes)
+	// first, followed by the CA certificate (RSA-4096 signature, 0x400 bytes).
+	// The Wii format retains its historical 0x400 + 0x300 ordering.
+	if required {
+		firstSize, secondSize := 0x400, 0x300
+		if m.Version == VersionWiiU {
+			firstSize, secondSize = 0x300, 0x400
 		}
-		m.Certificate1 = append([]byte(nil), b...)
+		first, err := c.ReadBytes(firstSize)
+		if err != nil { return err }
+		m.Certificate1 = append([]byte(nil), first...)
+		second, err := c.ReadBytes(secondSize)
+		if err != nil { return err }
+		m.Certificate2 = append([]byte(nil), second...)
+		return nil
 	}
-	if required || c.Remaining() >= 0x300 {
-		b, err := c.ReadBytes(0x300)
-		if err != nil {
-			return err
-		}
-		m.Certificate2 = append([]byte(nil), b...)
+	if c.Remaining() >= 0x300 {
+		first, err := c.ReadBytes(0x300)
+		if err != nil { return err }
+		m.Certificate1 = append([]byte(nil), first...)
+	}
+	if c.Remaining() >= 0x400 {
+		second, err := c.ReadBytes(0x400)
+		if err != nil { return err }
+		m.Certificate2 = append([]byte(nil), second...)
 	}
 	return nil
 }
