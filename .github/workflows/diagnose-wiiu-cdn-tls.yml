@@ -1,0 +1,68 @@
+name: Diagnose Wii U CDN TLS certificate
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - android-port
+    paths:
+      - ".github/workflows/diagnose-wiiu-cdn-tls.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  tls-diagnostic:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect Wii U CDN TLS certificate
+        shell: bash
+        run: |
+          set +e
+          HOST="ccs.wup.shop.nintendo.net"
+          mkdir -p tls-diagnostic
+
+          timeout 25 openssl s_client \
+            -connect "${HOST}:443" \
+            -servername "${HOST}" \
+            -showcerts </dev/null \
+            > tls-diagnostic/handshake.txt 2>&1
+          echo "s_client exit: $?" >> tls-diagnostic/handshake.txt
+
+          awk '
+            /-----BEGIN CERTIFICATE-----/ { capture=1 }
+            capture { print }
+            /-----END CERTIFICATE-----/ { exit }
+          ' tls-diagnostic/handshake.txt > tls-diagnostic/leaf.pem
+
+          if grep -q "BEGIN CERTIFICATE" tls-diagnostic/leaf.pem; then
+            openssl x509 -in tls-diagnostic/leaf.pem -noout \
+              -subject -issuer -serial -dates -ext subjectAltName \
+              > tls-diagnostic/certificate.txt 2>&1
+            openssl x509 -in tls-diagnostic/leaf.pem -noout \
+              -checkhost "${HOST}" \
+              > tls-diagnostic/hostname-check.txt 2>&1
+          else
+            echo "No leaf certificate was presented by the server." \
+              > tls-diagnostic/certificate.txt
+          fi
+
+          timeout 25 openssl s_client \
+            -connect "${HOST}:443" \
+            -servername "${HOST}" \
+            -verify_return_error \
+            -verify_hostname "${HOST}" </dev/null \
+            > tls-diagnostic/chain-verification.txt 2>&1
+          echo "verification exit: $?" >> tls-diagnostic/chain-verification.txt
+
+          cat tls-diagnostic/certificate.txt
+          cat tls-diagnostic/hostname-check.txt
+          cat tls-diagnostic/chain-verification.txt
+
+      - name: Upload TLS diagnostic
+        uses: actions/upload-artifact@v4
+        with:
+          name: wiiu-cdn-tls-diagnostic
+          path: tls-diagnostic/
+          if-no-files-found: error
+          retention-days: 7
