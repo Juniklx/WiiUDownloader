@@ -198,8 +198,8 @@ jobs:
                       raise SystemExit(f"{label} signature verification failed: {result.stdout}{result.stderr}")
                   print(f"{label}: RSA-2048/SHA-256 signature VALID")
 
-          verify_rsa_sha256("BOTW TMD", cp, 0x1C8, data[0x140:content_end], data[4:0x104])
           verify_rsa_sha256("CP certificate", ca, 0x2C8, cp[0x140:], cp[4:0x104])
+          verify_rsa_sha256("BOTW TMD", cp, 0x1C8, data[0x140:content_end], data[4:0x104])
           print("Root CA signature: NOT YET VERIFIED (trusted Nintendo Root key unavailable)")
           PY
 
