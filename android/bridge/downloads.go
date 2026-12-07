@@ -179,7 +179,10 @@ func (e *Engine) StartDownloads(outputDirectory string) error {
 		downloads.mu.Unlock()
 	}()
 
-	client := &http.Client{Timeout: 0}
+	client, err := newNintendoCDNHTTPClient()
+	if err != nil {
+		return fmt.Errorf("initialize secure Wii U CDN client: %w", err)
+	}
 	for _, index := range pending {
 		if progress.Cancelled() {
 			break
