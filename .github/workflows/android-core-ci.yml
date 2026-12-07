@@ -28,6 +28,25 @@ jobs:
           go-version: '1.26.x'
           cache: true
 
+      - name: Generate embedded title database
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --compressed \
+            -H 'User-Agent: NUSspliBuilder/2.2' \
+            'https://napi.v10lator.de/db?t=go' \
+            -o db.go
+          test -s db.go
+          if grep -q 'type TitleEntry struct' db.go; then
+            sed -i '/type TitleEntry struct/,/}/d' db.go
+          fi
+          if grep -q 'var titleEntry =' db.go; then
+            sed -i 's/var titleEntry =/func init() { TitleDatabase =/' db.go
+            printf '\n}\n' >> db.go
+          fi
+          grep -q 'TitleDatabase' db.go
+          echo "Embedded title database generated successfully."
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
