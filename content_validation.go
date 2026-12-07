@@ -242,6 +242,11 @@ func validateTMDFile(path string, expectedTitleID uint64) error {
 	if !titleIDsMatchTMD(expectedTitleID, tmd.TitleID, tmd.Version) {
 		return errors.New("title.tmd title ID mismatch")
 	}
+	if tmd.Version == TMD_VERSION_WIIU {
+		if err := verifyWiiUTMDSignature(data, tmd); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
