@@ -1,4 +1,4 @@
-name: Android port - Go core checks
+name: Android port - ARM64 bridge and APK
 
 on:
   push:
@@ -14,24 +14,86 @@ permissions:
   contents: read
 
 jobs:
-  go-core:
-    name: Test reusable Go core
+  android-arm64:
+    name: Validate Go core, bind Android ARM64, and build APK
     runs-on: ubuntu-latest
+
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Set up Go
+      - name: Set up Go 1.26
         uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
           cache: true
 
-      - name: Download Go modules
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK and NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+            ndk;27.2.12479018
+
+      - name: Export Android NDK path
+        run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Download core Go modules
         run: go mod download
 
-      - name: Run core tests
+      - name: Test upstream Go core
         run: go test ./...
 
-      - name: Run static analysis
+      - name: Vet upstream Go core
         run: go vet ./...
+
+      - name: Test Android bridge
+        working-directory: android/bridge
+        run: |
+          go test ./...
+          go vet ./...
+
+      - name: Install and initialize gomobile
+        working-directory: android/bridge
+        run: |
+          go get -tool golang.org/x/mobile/cmd/gobind@latest
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          gomobile init
+
+      - name: Generate Android ARM64 AAR
+        working-directory: android/bridge
+        run: |
+          mkdir -p ../app/libs
+          gomobile bind -v \
+            -target=android/arm64 \
+            -androidapi=23 \
+            -javapkg=io.github.juniklx.wiiudownloader \
+            -o ../app/libs/wiiudownloader.aar \
+            .
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Android debug APK
+        run: gradle --no-daemon --stacktrace -p android :app:assembleDebug
+
+      - name: Upload Android outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: wiiudownloader-android-arm64-debug
+          path: |
+            android/app/libs/wiiudownloader.aar
+            android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
