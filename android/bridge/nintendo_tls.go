@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"crypto/tls"
+	"crypto/sha256"
 	"crypto/x509"
 	_ "embed"
 	"encoding/asn1"
@@ -11,7 +12,10 @@ import (
 	"strings"
 )
 
-const nintendoCDNHost = "ccs.wup.shop.nintendo.net"
+const (
+	nintendoCDNHost = "ccs.wup.shop.nintendo.net"
+	nintendoCAG3SHA256 = "220A4FBA273A033C0EDD7AE0993B3737215FC05FF972FCB5472AAB6DBECE6409"
+)
 
 var (
 	//go:embed nintendo-ca-g3.pem
@@ -30,6 +34,9 @@ func newNintendoCDNHTTPClient() (*http.Client, error) {
 		return nil, fmt.Errorf("embedded Nintendo CA G3 certificate is invalid PEM")
 	}
 	nintendoRoot, err := x509.ParseCertificate(block.Bytes)
+	if fmt.Sprintf("%X", sha256.Sum256(block.Bytes)) != nintendoCAG3SHA256 {
+		return nil, fmt.Errorf("embedded Nintendo CA G3 fingerprint does not match the pinned certificate")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("parse embedded Nintendo CA G3 certificate: %w", err)
 	}
