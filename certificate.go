@@ -18,7 +18,7 @@ const (
 	CETK_CERT_SIZE         = 0x300
 )
 
-func getDefaultCert(progressReporter ProgressReporter, client *http.Client, caCertificate []byte) ([]byte, error) {
+func getDefaultCert(progressReporter ProgressReporter, client *http.Client, cachePath string, caCertificate []byte) ([]byte, error) {
 	cetkMu.Lock()
 	defer cetkMu.Unlock()
 	if hasCetkCertData(cetkData) {
@@ -27,7 +27,7 @@ func getDefaultCert(progressReporter ProgressReporter, client *http.Client, caCe
 		}
 		cetkData = nil
 	}
-	cetkDir := path.Join(os.TempDir(), "cetk")
+	// Keep the temporary CETK and its resume journal beside title.cert. On Android,\n\t// os.TempDir() may resolve to /data/local/tmp, which is not writable by the app.\n\tcetkDir := cachePath
 	if err := downloadFile(progressReporter, client, "http://ccs.wup.shop.nintendo.net/ccs/download/000500101000400a/cetk", cetkDir, true); err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func GenerateCert(tmd *TMD, outputPath string, progressReporter ProgressReporter
 	if _, err := cert.Write(tmd.Certificate2); err != nil {
 		return err
 	}
-	defaultCert, err := getDefaultCert(progressReporter, client, tmd.Certificate2)
+	defaultCert, err := getDefaultCert(progressReporter, client, outputPath+".cetk-download", tmd.Certificate2)
 	if err != nil {
 		return err
 	}
