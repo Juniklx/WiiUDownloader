@@ -34,11 +34,11 @@ func newNintendoCDNHTTPClient() (*http.Client, error) {
 		return nil, fmt.Errorf("embedded Nintendo CA G3 certificate is invalid PEM")
 	}
 	nintendoRoot, err := x509.ParseCertificate(block.Bytes)
-	if fmt.Sprintf("%X", sha256.Sum256(block.Bytes)) != nintendoCAG3SHA256 {
-		return nil, fmt.Errorf("embedded Nintendo CA G3 fingerprint does not match the pinned certificate")
-	}
 	if err != nil {
 		return nil, fmt.Errorf("parse embedded Nintendo CA G3 certificate: %w", err)
+	}
+	if fmt.Sprintf("%X", sha256.Sum256(block.Bytes)) != nintendoCAG3SHA256 {
+		return nil, fmt.Errorf("embedded Nintendo CA G3 fingerprint does not match the pinned certificate")
 	}
 	if !nintendoRoot.IsCA || nintendoRoot.Subject.CommonName != "Nintendo CA - G3" {
 		return nil, fmt.Errorf("embedded certificate is not Nintendo CA - G3")
