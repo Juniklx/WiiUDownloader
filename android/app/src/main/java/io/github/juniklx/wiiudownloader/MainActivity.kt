@@ -44,7 +44,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BridgeStatus(
     version: String,
-    catalogCount: Int,
+    catalogCount: Long,
     catalogLoaded: Boolean
 ) {
     Column(
