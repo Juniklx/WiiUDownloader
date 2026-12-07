@@ -356,15 +356,21 @@ jobs:
               ticket_digest = "sha256"
           else:
               raise SystemExit(f"Unsupported Wii U ticket format: {ticket_format}")
+          verified_length = None
           with tempfile.TemporaryDirectory() as tmp:
               key, msg, sig = Path(tmp)/"key.pem", Path(tmp)/"ticket.bin", Path(tmp)/"ticket.sig"
               key.write_text(public_pem(xs,0x1C8))
-              msg.write_bytes(system[0x140:0x220])
               sig.write_bytes(system[4:0x104])
-              result = subprocess.run(["openssl","dgst","-"+ticket_digest,"-verify",str(key),"-signature",str(sig),str(msg)],text=True,capture_output=True)
-              if result.returncode:
-                  raise SystemExit(f"System ticket {ticket_digest.upper()} signature verification failed: {result.stdout}{result.stderr}")
-              print(f"System ticket signed by trusted XS key: {ticket_digest.upper()} VALID")
+              for signed_end in (0x220, 0x2A4, 0x350):
+                  msg.write_bytes(system[0x140:signed_end])
+                  result = subprocess.run(["openssl","dgst","-"+ticket_digest,"-verify",str(key),"-signature",str(sig),str(msg)],text=True,capture_output=True)
+                  print(f"Ticket signature probe: digest={ticket_digest}; signed_end=0x{signed_end:X}; result={result.stdout.strip() or result.stderr.strip()}")
+                  if result.returncode == 0:
+                      verified_length = signed_end
+                      break
+          if verified_length is None:
+              raise SystemExit("System ticket signature did not verify with known Wii U ticket payload boundaries")
+          print(f"System ticket signed by trusted XS key: {ticket_digest.upper()} VALID; signed payload ends at 0x{verified_length:X}")
           PY
       - name: Set up Java
         uses: actions/setup-java@v4
