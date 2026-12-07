@@ -200,23 +200,48 @@ jobs:
 
           verify_rsa_sha256("CP certificate", ca, 0x2C8, cp[0x140:], cp[4:0x104])
 
+          # Wii U TMD v1 uses a two-level SHA-256 content-info table.
+          # The signed payload is the main header plus the root hash (0x140:0x204),
+          # not the raw content records. Verify the table before accepting that signature.
+          info_table = data[0x204:0xB04]
+          root_hash = data[0x1E4:0x204]
+          if len(info_table) != 64 * 0x24:
+              raise SystemExit("Wii U content-info table is truncated")
+          if hashlib.sha256(info_table).digest() != root_hash:
+              raise SystemExit("TMD content-info root hash mismatch")
+          print("TMD content-info table root hash: VALID")
+
+          group_count = 0
+          for group_index in range(64):
+              entry_offset = 0x204 + group_index * 0x24
+              first = struct.unpack_from(">H", data, entry_offset)[0]
+              count = struct.unpack_from(">H", data, entry_offset + 2)[0]
+              expected_hash = data[entry_offset + 4:entry_offset + 0x24]
+              if count == 0:
+                  continue
+              if first + count > content_count:
+                  raise SystemExit(f"Content-info group {group_index} exceeds content table")
+              start = 0xB04 + first * 0x30
+              end = start + count * 0x30
+              if hashlib.sha256(data[start:end]).digest() != expected_hash:
+                  raise SystemExit(f"Content-info group {group_index} hash mismatch")
+              group_count += 1
+          print(f"TMD content-record groups: {group_count} valid")
+
           tmd_valid = False
-          aligned_end = (content_end + 0x3F) & ~0x3F
-          for signed_start in (0x140, 0x180):
-              for signed_end in (content_end, aligned_end):
-                  if signed_end > len(data) - 0x700:
-                      continue
-                  label = f"TMD range {signed_start:#x}:{signed_end:#x}"
-                  try:
-                      verify_rsa_sha256(label, cp, 0x1C8, data[signed_start:signed_end], data[4:0x104])
-                      tmd_valid = True
-                      break
-                  except SystemExit:
-                      print(f"{label}: signature mismatch")
-              if tmd_valid:
-                  break
+          try:
+              verify_rsa_sha256(
+                  "TMD signed header",
+                  cp,
+                  0x1C8,
+                  data[0x140:0x204],
+                  data[4:0x104],
+              )
+              tmd_valid = True
+          except SystemExit:
+              print("TMD signed header: signature mismatch")
           if not tmd_valid:
-              print("WARNING: no candidate TMD signed range verified; do not trust this TMD yet")
+              print("WARNING: TMD signature not verified; do not trust this TMD yet")
           print("Root CA signature: NOT YET VERIFIED (trusted Nintendo Root key unavailable)")
           PY
 
