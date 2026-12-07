@@ -48,3 +48,27 @@ func TestVerifyLiveBOTWTMD(t *testing.T) {
 		t.Fatalf("live BOTW TMD failed trusted signature validation: %v", err)
 	}
 }
+
+func TestVerifyLiveWiiUXSCertificate(t *testing.T) {
+	tmdPath := os.Getenv("WIIU_TEST_TMD_PATH")
+	cetkPath := os.Getenv("WIIU_TEST_SYSTEM_CETK_PATH")
+	if tmdPath == "" || cetkPath == "" {
+		t.Skip("live BOTW TMD or system cetk path is not set")
+	}
+	tmdData, err := os.ReadFile(tmdPath)
+	if err != nil { t.Fatal(err) }
+	tmd, err := ParseTMD(tmdData)
+	if err != nil { t.Fatal(err) }
+	if err := verifyWiiUTMDSignature(tmdData, tmd); err != nil {
+		t.Fatalf("BOTW TMD trust validation failed: %v", err)
+	}
+	cetk, err := os.ReadFile(cetkPath)
+	if err != nil { t.Fatal(err) }
+	if len(cetk) < CETK_CERT_START_OFFSET+CETK_CERT_SIZE {
+		t.Fatalf("system cetk too short: %d", len(cetk))
+	}
+	xs := cetk[CETK_CERT_START_OFFSET:CETK_CERT_START_OFFSET+CETK_CERT_SIZE]
+	if err := verifyWiiUXSCertificate(xs, tmd.Certificate2); err != nil {
+		t.Fatalf("live Wii U XS certificate failed trust validation: %v", err)
+	}
+}
