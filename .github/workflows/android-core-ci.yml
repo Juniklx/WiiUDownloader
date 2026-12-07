@@ -125,19 +125,25 @@ jobs:
           print(f"Content count: {content_count}")
           print(f"Content table ends at: 0x{content_end:X}")
 
-          # The parser in this project expects the two certificate blobs after
-          # the content table. Report their exact bytes/fingerprints before
-          # implementing any trust decision; do not treat them as trusted yet.
-          cert1 = data[content_end:content_end + 0x400]
-          cert2 = data[content_end + 0x400:content_end + 0x700]
-          for label, cert in (("TMD signer certificate", cert1), ("CA certificate", cert2)):
-              if len(cert) != (0x400 if label.startswith("TMD") else 0x300):
-                  raise SystemExit(f"{label} truncated: {len(cert)} bytes")
-              cert_sig = struct.unpack_from(">I", cert, 0)[0]
-              cert_issuer = cert[0x140:0x180].split(b"\0", 1)[0].decode("ascii", "replace")
-              cert_name = cert[0x184:0x1C4].split(b"\0", 1)[0].decode("ascii", "replace")
-              print(f"{label}: signature type 0x{cert_sig:08X}; issuer={cert_issuer}; name={cert_name}")
+          # Wii U NUS appends CP (RSA-2048 public key, 0x300 bytes)
+          # followed by CA (RSA-2048 public key, RSA-4096 signature, 0x400 bytes).
+          cp = data[content_end:content_end + 0x300]
+          ca = data[content_end + 0x300:content_end + 0x700]
+          if len(cp) != 0x300 or len(ca) != 0x400:
+              raise SystemExit(f"Certificate chain truncated: CP={len(cp):#x}, CA={len(ca):#x}")
+
+          def cert_fields(label, cert, issuer_offset, key_type_offset, name_offset, expected_sig, expected_key_type, expected_issuer, expected_name):
+              sig_type = struct.unpack_from(">I", cert, 0)[0]
+              key_type = struct.unpack_from(">I", cert, key_type_offset)[0]
+              issuer = cert[issuer_offset:issuer_offset + 0x40].split(bytes([0]), 1)[0].decode("ascii", "replace")
+              name = cert[name_offset:name_offset + 0x40].split(bytes([0]), 1)[0].decode("ascii", "replace")
+              print(f"{label}: size={len(cert):#x}; signature=0x{sig_type:08X}; key_type={key_type}; issuer={issuer}; name={name}")
               print(f"{label} SHA-256: {hashlib.sha256(cert).hexdigest().upper()}")
+              if sig_type != expected_sig or key_type != expected_key_type or issuer != expected_issuer or name != expected_name:
+                  raise SystemExit(f"{label} structure does not match the expected retail Wii U certificate")
+
+          cert_fields("CP signer", cp, 0x140, 0x180, 0x184, 0x00010004, 1, "Root-CA00000003", "CP0000000b")
+          cert_fields("CA authority", ca, 0x240, 0x280, 0x284, 0x00010003, 1, "Root", "CA00000003")
           PY
 
       - name: Set up Java
