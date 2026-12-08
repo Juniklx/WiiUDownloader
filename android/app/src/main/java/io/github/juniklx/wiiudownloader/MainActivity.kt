@@ -52,7 +52,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import io.github.juniklx.wiiudownloader.bridge.Bridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -96,13 +95,14 @@ private data class QueueSnapshot(
     val currentTitle: String = "",
     val currentFile: String = "",
     val bytesDownloaded: Long = 0,
-    val bytesTotal: Long = 0
+    val bytesTotal: Long = 0,
+    val serviceError: String = ""
 )
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val core = Bridge.newEngine()
+        val core = DownloadRuntime.core
         val downloadDirectory = File(
             getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir,
             "WiiUDownloader"
@@ -129,7 +129,15 @@ class MainActivity : ComponentActivity() {
                         },
                         addToQueue = { idsJson -> core.addToQueue(idsJson) },
                         queueJson = { core.queueJSON() },
-                        startDownloads = { path -> core.startDownloads(path) },
+                        startDownloads = { path ->
+                            DownloadRuntime.start(this@MainActivity, path)
+                            if (Build.VERSION.SDK_INT >= 33 &&
+                                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                                !getPreferences(Context.MODE_PRIVATE).getBoolean("download_notifications_asked", false)) {
+                                getPreferences(Context.MODE_PRIVATE).edit().putBoolean("download_notifications_asked", true).apply()
+                                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 401)
+                            }
+                        },
                         pauseDownloads = { core.pauseDownloads() },
                         resumeDownloads = { core.resumeDownloads() },
                         cancelDownloads = { core.cancelDownloads() },
@@ -261,7 +269,7 @@ private fun CatalogScreen(
                     onClick = {
                         scope.launch {
                             transferMessage = try {
-                                withContext(Dispatchers.IO) { startDownloads(downloadDirectory) }
+                                startDownloads(downloadDirectory)
                                 null
                             } catch (error: Exception) {
                                 error.message ?: "Falha ao iniciar as transferências."
@@ -356,6 +364,7 @@ private fun QueuePanel(
             }
             if (!queue.running && queue.items.isEmpty()) Text("Nenhum título na fila.", style = MaterialTheme.typography.bodySmall)
             if (message != null) Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            if (queue.serviceError.isNotBlank()) Text(queue.serviceError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -445,13 +454,14 @@ private fun parseQueue(json: String): QueueSnapshot {
     }
     return QueueSnapshot(
         items = items,
-        running = root.optBoolean("running"),
+        running = root.optBoolean("running") || DownloadRuntime.starting,
         paused = root.optBoolean("paused"),
         cancelled = root.optBoolean("cancelled"),
         currentTitle = root.optString("currentTitle"),
         currentFile = root.optString("currentFile"),
         bytesDownloaded = root.optLong("bytesDownloaded"),
-        bytesTotal = root.optLong("bytesTotal")
+        bytesTotal = root.optLong("bytesTotal"),
+        serviceError = DownloadRuntime.lastError
     )
 }
 
