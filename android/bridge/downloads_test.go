@@ -84,3 +84,28 @@ func TestAndroidProgressPauseCanBeCancelled(t *testing.T) {
 		t.Fatal("Done channel was not closed after cancellation")
 	}
 }
+
+
+func TestTransferSpeedIgnoresExistingFilesAndPause(t *testing.T) {
+	p := newAndroidProgress()
+	now := time.Unix(100,0)
+	p.speed.at = now
+	p.SetTotalDownloadedForFile("file.app", 100_000_000)
+	if rate := p.speed.sample(now.Add(time.Second),true); rate != 0 { t.Fatalf("existing bytes counted: %d",rate) }
+	p.UpdateDownloadProgress(25_000_000,"file.app")
+	p.UpdateDownloadProgress(5_000_000,"other.app")
+	if rate := p.speed.sample(now.Add(2*time.Second),true); rate != 30_000_000 { t.Fatalf("rate=%d",rate) }
+	if rate := p.speed.sample(now.Add(2500*time.Millisecond),true); rate != 30_000_000 { t.Fatalf("second consumer rate=%d",rate) }
+	if rate := p.speed.sample(now.Add(3*time.Second),true); rate != 0 { t.Fatalf("stalled rate=%d",rate) }
+	p.UpdateDownloadProgress(100,"file.app")
+	if rate := p.speed.sample(now.Add(4*time.Second),false); rate != 0 { t.Fatalf("paused rate=%d",rate) }
+	if rate := p.speed.sample(now.Add(5*time.Second),true); rate != 0 { t.Fatalf("resume spike=%d",rate) }
+}
+
+func TestAndroidConnectionPolicy(t *testing.T) {
+	p := newAndroidProgress()
+	if p.DownloadConcurrency() != 4 { t.Fatal("default must be 4") }
+	p.connections = 8
+	if p.DownloadConcurrency() != 8 { t.Fatal("expected 8") }
+	if err := NewEngine().StartDownloadsWithConnections("", 1000); err == nil { t.Fatal("unbounded concurrency accepted") }
+}

@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,6 +32,8 @@ type androidQueueSnapshot struct {
 	BytesDownloaded  int64              `json:"bytesDownloaded"`
 	BytesTotal       int64              `json:"bytesTotal"`
 	Decryption       float64            `json:"decryption"`
+	BytesPerSecond   int64              `json:"bytesPerSecond"`
+	Connections      int                `json:"connections"`
 }
 
 type androidDownloadManager struct {
@@ -128,6 +131,8 @@ func (e *Engine) QueueJSON() string {
 		BytesDownloaded: progress.totalDownloaded,
 		BytesTotal:      progress.totalSize,
 		Decryption:      progress.decryption,
+		BytesPerSecond:  progress.speed.sample(time.Now(), running && !paused && !cancelled),
+		Connections:     progress.connections,
 	}
 	for _, value := range progress.fileProgress {
 		snapshot.BytesDownloaded += value
@@ -144,6 +149,12 @@ func (e *Engine) QueueJSON() string {
 // StartDownloads processes queued titles sequentially. Call it from a background
 // goroutine; QueueJSON and the pause/cancel controls remain available meanwhile.
 func (e *Engine) StartDownloads(outputDirectory string) error {
+	return e.StartDownloadsWithConnections(outputDirectory, 4)
+}
+
+// StartDownloadsWithConnections chooses a bounded worker count for this run.
+func (e *Engine) StartDownloadsWithConnections(outputDirectory string, connections int) error {
+	if connections != 4 && connections != 8 { return fmt.Errorf("connections must be 4 or 8") }
 	root := strings.TrimSpace(outputDirectory)
 	if root == "" {
 		return fmt.Errorf("download directory is empty")
@@ -170,6 +181,9 @@ func (e *Engine) StartDownloads(outputDirectory string) error {
 	downloads.running = true
 	progress := downloads.progress
 	progress.beginRun()
+	progress.mu.Lock()
+	progress.connections = connections
+	progress.mu.Unlock()
 	downloads.mu.Unlock()
 
 	defer func() {
@@ -181,6 +195,10 @@ func (e *Engine) StartDownloads(outputDirectory string) error {
 	client, err := newNintendoCDNHTTPClient()
 	if err != nil {
 		return fmt.Errorf("initialize secure Wii U CDN client: %w", err)
+	}
+	defer client.CloseIdleConnections()
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		transport.MaxIdleConnsPerHost = connections
 	}
 	for _, index := range pending {
 		if progress.Cancelled() {
@@ -278,10 +296,12 @@ type androidProgress struct {
 	fileProgress  map[string]int64
 	decryption    float64
 	startTime     time.Time
+	connections int
+	speed transferSpeed
 }
 
 func newAndroidProgress() *androidProgress {
-	p := &androidProgress{done: make(chan struct{}), fileProgress: make(map[string]int64)}
+	p := &androidProgress{done: make(chan struct{}), fileProgress: make(map[string]int64), connections: 4}
 	p.cond = sync.NewCond(&p.control)
 	return p
 }
@@ -307,6 +327,7 @@ func (p *androidProgress) UpdateDownloadProgress(downloaded int64, filename stri
 	if downloaded <= 0 { return }
 	p.mu.Lock()
 	p.currentFile = filename
+	p.speed.written += downloaded
 	if _, ok := p.fileProgress[filename]; ok {
 		p.fileProgress[filename] += downloaded
 	}
@@ -350,6 +371,11 @@ func (p *androidProgress) WaitIfPaused() bool {
 func (p *androidProgress) setPaused(paused bool) {
 	p.control.Lock()
 	if !p.cancelled {
+		if p.paused != paused {
+			p.mu.Lock()
+			p.speed.sample(time.Now(), false)
+			p.mu.Unlock()
+		}
 		p.paused = paused
 		if !paused { p.cond.Broadcast() }
 	}
@@ -370,6 +396,7 @@ func (p *androidProgress) ResetTotals() {
 	p.currentFile = ""
 	p.decryption = 0
 	p.startTime = time.Time{}
+	p.speed = transferSpeed{at: time.Now()}
 	p.mu.Unlock()
 }
 
@@ -391,4 +418,33 @@ func (p *androidProgress) SetStartTime(startTime time.Time) {
 	p.mu.Lock()
 	p.startTime = startTime
 	p.mu.Unlock()
+}
+
+
+// Called under androidProgress.mu. Count only newly written payload bytes,
+// not existing partial files or verified on-disk files. Shared sampling
+// prevents UI and service polling from competing for speed measurements.
+type transferSpeed struct {
+	written int64
+	last int64
+	at time.Time
+	rate int64
+}
+
+func (s *transferSpeed) sample(now time.Time, active bool) int64 {
+	if !active || s.at.IsZero() || now.Before(s.at) {
+		s.last, s.at, s.rate = s.written, now, 0
+		return 0
+	}
+	if elapsed := now.Sub(s.at); elapsed >= time.Second {
+		s.rate = int64(float64(s.written-s.last) / elapsed.Seconds())
+		s.last, s.at = s.written, now
+	}
+	return s.rate
+}
+
+func (p *androidProgress) DownloadConcurrency() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.connections
 }

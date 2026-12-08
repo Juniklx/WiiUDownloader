@@ -96,6 +96,8 @@ private data class QueueSnapshot(
     val currentFile: String = "",
     val bytesDownloaded: Long = 0,
     val bytesTotal: Long = 0,
+    val bytesPerSecond: Long = 0,
+    val connections: Int = 4,
     val serviceError: String = ""
 )
 
@@ -129,8 +131,8 @@ class MainActivity : ComponentActivity() {
                         },
                         addToQueue = { idsJson -> core.addToQueue(idsJson) },
                         queueJson = { core.queueJSON() },
-                        startDownloads = { path ->
-                            DownloadRuntime.start(this@MainActivity, path)
+                        startDownloads = { path, connections ->
+                            DownloadRuntime.start(this@MainActivity, path, connections)
                             if (Build.VERSION.SDK_INT >= 33 &&
                                 checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
                                 !getPreferences(Context.MODE_PRIVATE).getBoolean("download_notifications_asked", false)) {
@@ -159,7 +161,7 @@ private fun CatalogScreen(
     search: (String, Int, Int) -> String,
     addToQueue: (String) -> Unit,
     queueJson: () -> String,
-    startDownloads: (String) -> Unit,
+    startDownloads: (String, Int) -> Unit,
     pauseDownloads: () -> Unit,
     resumeDownloads: () -> Unit,
     cancelDownloads: () -> Unit,
@@ -173,6 +175,8 @@ private fun CatalogScreen(
     var result by remember { mutableStateOf(CatalogResult(loading = catalogLoaded)) }
     var queue by remember { mutableStateOf(QueueSnapshot()) }
     var transferMessage by remember { mutableStateOf<String?>(null) }
+    val preferences = LocalContext.current.getSharedPreferences("download_settings", Context.MODE_PRIVATE)
+    var connections by remember { mutableStateOf(if (preferences.getInt("connections", 4) == 8) 8 else 4) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(query, selectedCategory, selectedRegion, catalogLoaded) {
@@ -269,7 +273,7 @@ private fun CatalogScreen(
                     onClick = {
                         scope.launch {
                             transferMessage = try {
-                                startDownloads(downloadDirectory)
+                                startDownloads(downloadDirectory, connections)
                                 null
                             } catch (error: Exception) {
                                 error.message ?: "Falha ao iniciar as transferências."
@@ -280,6 +284,15 @@ private fun CatalogScreen(
                 ) { Text("Iniciar downloads") }
             }
 
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (count in listOf(4, 8)) {
+                    FilterChip(selected = (if (queue.running) queue.connections else connections) == count,
+                        enabled = !queue.running, onClick = {
+                            connections = count
+                            preferences.edit().putInt("connections", count).apply()
+                        }, label = { Text(if (count == 4) "4 conexões" else "8 conexões · rápido") })
+                }
+            }
             QueuePanel(
                 queue = queue,
                 message = transferMessage,
@@ -339,6 +352,7 @@ private fun QueuePanel(
                 val fraction = if (queue.bytesTotal > 0)
                     (queue.bytesDownloaded.toFloat() / queue.bytesTotal.toFloat()).coerceIn(0f, 1f) else 0f
                 LinearProgressIndicator(progress = fraction, modifier = Modifier.fillMaxWidth())
+                if (queue.running) Text(formatDownloadSpeed(queue.bytesPerSecond) + " · até " + queue.connections + " conexões", style = MaterialTheme.typography.bodyMedium)
                 Text(buildString {
                     if (queue.currentTitle.isNotBlank()) append(queue.currentTitle)
                     if (queue.currentFile.isNotBlank()) {
@@ -461,6 +475,8 @@ private fun parseQueue(json: String): QueueSnapshot {
         currentFile = root.optString("currentFile"),
         bytesDownloaded = root.optLong("bytesDownloaded"),
         bytesTotal = root.optLong("bytesTotal"),
+        bytesPerSecond = root.optLong("bytesPerSecond"),
+        connections = root.optInt("connections", 4),
         serviceError = DownloadRuntime.lastError
     )
 }

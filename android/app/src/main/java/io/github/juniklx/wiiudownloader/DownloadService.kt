@@ -31,13 +31,15 @@ internal object DownloadRuntime {
     @Volatile var starting = false
         private set
     @Volatile var lastError = ""
-    fun start(context: Context, directory: String) {
+    fun start(context: Context, directory: String, connections: Int) {
+        require(connections == 4 || connections == 8)
         check(!starting && !JSONObject(core.queueJSON()).optBoolean("running")) { "Já existe uma transferência em andamento." }
         lastError = ""
         starting = true
         try {
             context.startForegroundService(Intent(context, DownloadService::class.java)
-                .setAction(DownloadService.START).putExtra(DownloadService.DIRECTORY, directory))
+                .setAction(DownloadService.START).putExtra(DownloadService.DIRECTORY, directory)
+                .putExtra(DownloadService.CONNECTIONS, connections))
         } catch (error: Exception) {
             starting = false
             throw error
@@ -50,6 +52,7 @@ class DownloadService : Service() {
     companion object {
         internal const val START = "io.github.juniklx.wiiudownloader.START_DOWNLOAD"
         internal const val DIRECTORY = "directory"
+        internal const val CONNECTIONS = "connections"
         private const val PAUSE = "io.github.juniklx.wiiudownloader.PAUSE_DOWNLOAD"
         private const val RESUME = "io.github.juniklx.wiiudownloader.RESUME_DOWNLOAD"
         private const val CANCEL = "io.github.juniklx.wiiudownloader.CANCEL_DOWNLOAD"
@@ -93,6 +96,7 @@ class DownloadService : Service() {
         val bytes = snapshot?.optLong("bytesDownloaded") ?: 0L
         val percent = if (total > 0) ((bytes.toDouble() / total) * 100).toInt().coerceIn(0,100) else 0
         val game = snapshot?.optString("currentTitle").orEmpty()
+        val speed = if (paused || !running) 0L else snapshot?.optLong("bytesPerSecond") ?: 0L
         val title = when {
             paused -> "Download pausado"
             running -> if (total > 0) "Baixando · $percent%" else "Baixando Wii U"
@@ -102,6 +106,7 @@ class DownloadService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(title)
             .setContentText(game.ifBlank { "WiiUDownloader" })
+            .setSubText(if (running) formatDownloadSpeed(speed) else "")
             .setContentIntent(openApp())
             .setOnlyAlertOnce(true)
             .setOngoing(true)
@@ -143,6 +148,7 @@ class DownloadService : Service() {
                     return START_NOT_STICKY
                 }
                 val directory = intent.getStringExtra(DIRECTORY)
+                val connections = intent.getIntExtra(CONNECTIONS, 4).let { if (it == 8) 8 else 4 }
                 val expected = File(getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: filesDir, "WiiUDownloader").absolutePath
                 if (directory != expected) {
                     DownloadRuntime.lastError = "Pasta de download inválida."
@@ -158,7 +164,7 @@ class DownloadService : Service() {
                 worker = scope.launch {
                     var failure: String? = null
                     try {
-                        withContext(Dispatchers.IO) { core.startDownloads(expected) }
+                        withContext(Dispatchers.IO) { core.startDownloadsWithConnections(expected, connections) }
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
@@ -244,4 +250,12 @@ class DownloadService : Service() {
         foreground = false
         super.onDestroy()
     }
+}
+
+
+// SI units: decimal MB/s and Mbps match ISP-advertised connection speeds.
+internal fun formatDownloadSpeed(bytesPerSecond: Long): String {
+    val rate = bytesPerSecond.coerceAtLeast(0).toDouble()
+    return String.format(java.util.Locale("pt", "BR"), "%.1f MB/s · %.1f Mbps",
+        rate / 1_000_000.0, rate * 8 / 1_000_000.0)
 }

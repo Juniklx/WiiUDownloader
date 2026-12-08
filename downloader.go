@@ -610,7 +610,7 @@ func DownloadTitleContents(titleID, outputDirectory string, version int, content
 	}
 
 	g, ctx := errgroup.WithContext(context.Background())
-	g.SetLimit(maxConcurrentDownloads)
+	g.SetLimit(downloadConcurrency(progressReporter))
 	if progressReporter != nil {
 		progressReporter.SetStartTime(time.Now())
 	}
@@ -691,4 +691,15 @@ func DownloadTitleContents(titleID, outputDirectory string, version int, content
 	}
 
 	return nil
+}
+
+// Optional per-transfer policy; desktop callers retain the original default.
+// Bound the worker count so a reporter cannot create unbounded concurrency.
+func downloadConcurrency(reporter ProgressReporter) int {
+	if policy, ok := reporter.(interface{ DownloadConcurrency() int }); ok {
+		if n := policy.DownloadConcurrency(); n == 4 || n == 8 {
+			return n
+		}
+	}
+	return maxConcurrentDownloads
 }
