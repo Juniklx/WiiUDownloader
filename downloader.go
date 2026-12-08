@@ -610,7 +610,14 @@ func DownloadTitleContents(titleID, outputDirectory string, version int, content
 	}
 
 	g, ctx := errgroup.WithContext(context.Background())
-	g.SetLimit(downloadConcurrency(progressReporter))
+	concurrency := downloadConcurrency(progressReporter)
+	g.SetLimit(concurrency)
+	// All content requests share this budget, including sequential .h3 files.
+	slots := make(chan struct{}, concurrency)
+	segmented := false
+	if policy, ok := progressReporter.(interface{ SegmentedDownloads() bool }); ok {
+		segmented = policy.SegmentedDownloads()
+	}
 	if progressReporter != nil {
 		progressReporter.SetStartTime(time.Now())
 	}
@@ -634,7 +641,7 @@ func DownloadTitleContents(titleID, outputDirectory string, version int, content
 			var h3Path string
 			if content.Type&CONTENT_TYPE_HASHED == CONTENT_TYPE_HASHED {
 				h3Path = filepath.Join(outputDir, fmt.Sprintf("%08X.h3", content.ID))
-				if err := downloadFileWithOptions(ctx, progressReporter, client, fmt.Sprintf("%s/%08X.h3", baseURL, content.ID), h3Path, downloadOptions{
+				if err := downloadWithSlot(ctx, slots, progressReporter, client, fmt.Sprintf("%s/%08X.h3", baseURL, content.ID), h3Path, downloadOptions{
 					ExpectedSize: expectedH3DownloadSize(content),
 					DoRetries:    true,
 					AllowResume:  true,
@@ -651,7 +658,7 @@ func DownloadTitleContents(titleID, outputDirectory string, version int, content
 			}
 
 			filePath := filepath.Join(outputDir, fmt.Sprintf("%08X.app", content.ID))
-			if err := downloadFileWithOptions(ctx, progressReporter, client, fmt.Sprintf("%s/%08X", baseURL, content.ID), filePath, downloadOptions{
+			if err := downloadContentWithRanges(ctx, slots, segmented, progressReporter, client, fmt.Sprintf("%s/%08X", baseURL, content.ID), filePath, downloadOptions{
 				ExpectedSize: expectedContentDownloadSize(content),
 				DoRetries:    true,
 				AllowResume:  true,

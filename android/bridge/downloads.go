@@ -34,6 +34,7 @@ type androidQueueSnapshot struct {
 	Decryption       float64            `json:"decryption"`
 	BytesPerSecond   int64              `json:"bytesPerSecond"`
 	Connections      int                `json:"connections"`
+	Segmented        bool               `json:"segmented"`
 }
 
 type androidDownloadManager struct {
@@ -133,6 +134,7 @@ func (e *Engine) QueueJSON() string {
 		Decryption:      progress.decryption,
 		BytesPerSecond:  progress.speed.sample(time.Now(), running && !paused && !cancelled),
 		Connections:     progress.connections,
+		Segmented:       progress.segmented,
 	}
 	for _, value := range progress.fileProgress {
 		snapshot.BytesDownloaded += value
@@ -154,6 +156,11 @@ func (e *Engine) StartDownloads(outputDirectory string) error {
 
 // StartDownloadsWithConnections chooses a bounded worker count for this run.
 func (e *Engine) StartDownloadsWithConnections(outputDirectory string, connections int) error {
+	return e.StartDownloadsWithOptions(outputDirectory, connections, false)
+}
+
+// StartDownloadsWithOptions enables bounded HTTP Range downloads when requested.
+func (e *Engine) StartDownloadsWithOptions(outputDirectory string, connections int, segmented bool) error {
 	if connections < 4 || connections > 32 || connections%4 != 0 { return fmt.Errorf("connections must be a multiple of 4 between 4 and 32") }
 	root := strings.TrimSpace(outputDirectory)
 	if root == "" {
@@ -183,6 +190,7 @@ func (e *Engine) StartDownloadsWithConnections(outputDirectory string, connectio
 	progress.beginRun()
 	progress.mu.Lock()
 	progress.connections = connections
+	progress.segmented = segmented
 	progress.mu.Unlock()
 	downloads.mu.Unlock()
 
@@ -299,6 +307,7 @@ type androidProgress struct {
 	decryption    float64
 	startTime     time.Time
 	connections int
+	segmented bool
 	speed transferSpeed
 }
 
@@ -449,4 +458,10 @@ func (p *androidProgress) DownloadConcurrency() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.connections
+}
+
+func (p *androidProgress) SegmentedDownloads() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.segmented
 }

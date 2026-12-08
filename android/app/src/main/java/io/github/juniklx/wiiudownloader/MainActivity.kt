@@ -98,6 +98,7 @@ private data class QueueSnapshot(
     val bytesTotal: Long = 0,
     val bytesPerSecond: Long = 0,
     val connections: Int = 4,
+    val segmented: Boolean = false,
     val serviceError: String = ""
 )
 
@@ -131,8 +132,8 @@ class MainActivity : ComponentActivity() {
                         },
                         addToQueue = { idsJson -> core.addToQueue(idsJson) },
                         queueJson = { core.queueJSON() },
-                        startDownloads = { path, connections ->
-                            DownloadRuntime.start(this@MainActivity, path, connections)
+                        startDownloads = { path, connections, segmented ->
+                            DownloadRuntime.start(this@MainActivity, path, connections, segmented)
                             if (Build.VERSION.SDK_INT >= 33 &&
                                 checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
                                 !getPreferences(Context.MODE_PRIVATE).getBoolean("download_notifications_asked", false)) {
@@ -161,7 +162,7 @@ private fun CatalogScreen(
     search: (String, Int, Int) -> String,
     addToQueue: (String) -> Unit,
     queueJson: () -> String,
-    startDownloads: (String, Int) -> Unit,
+    startDownloads: (String, Int, Boolean) -> Unit,
     pauseDownloads: () -> Unit,
     resumeDownloads: () -> Unit,
     cancelDownloads: () -> Unit,
@@ -177,6 +178,7 @@ private fun CatalogScreen(
     var transferMessage by remember { mutableStateOf<String?>(null) }
     val preferences = LocalContext.current.getSharedPreferences("download_settings", Context.MODE_PRIVATE)
     var connections by remember { mutableStateOf(normalizeDownloadConnections(preferences.getInt("connections", 4))) }
+    var segmented by remember { mutableStateOf(preferences.getBoolean("segmented", true)) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(query, selectedCategory, selectedRegion, catalogLoaded) {
@@ -273,7 +275,7 @@ private fun CatalogScreen(
                     onClick = {
                         scope.launch {
                             transferMessage = try {
-                                startDownloads(downloadDirectory, connections)
+                                startDownloads(downloadDirectory, connections, segmented)
                                 null
                             } catch (error: Exception) {
                                 error.message ?: "Falha ao iniciar as transferências."
@@ -293,6 +295,11 @@ private fun CatalogScreen(
                         }, label = { Text(if (count == 4) "4 · padrão" else "$count conexões") })
                 }
             }
+            FilterChip(selected = if (queue.running) queue.segmented else segmented,
+                enabled = !queue.running, onClick = {
+                    segmented = !segmented
+                    preferences.edit().putBoolean("segmented", segmented).apply()
+                }, label = { Text("Download segmentado (HTTP Range)") })
             QueuePanel(
                 queue = queue,
                 message = transferMessage,
@@ -477,6 +484,7 @@ private fun parseQueue(json: String): QueueSnapshot {
         bytesTotal = root.optLong("bytesTotal"),
         bytesPerSecond = root.optLong("bytesPerSecond"),
         connections = root.optInt("connections", 4),
+        segmented = root.optBoolean("segmented"),
         serviceError = DownloadRuntime.lastError
     )
 }

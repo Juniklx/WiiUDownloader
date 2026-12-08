@@ -31,7 +31,7 @@ internal object DownloadRuntime {
     @Volatile var starting = false
         private set
     @Volatile var lastError = ""
-    fun start(context: Context, directory: String, connections: Int) {
+    fun start(context: Context, directory: String, connections: Int, segmented: Boolean) {
         require(connections == normalizeDownloadConnections(connections))
         check(!starting && !JSONObject(core.queueJSON()).optBoolean("running")) { "Já existe uma transferência em andamento." }
         lastError = ""
@@ -39,7 +39,8 @@ internal object DownloadRuntime {
         try {
             context.startForegroundService(Intent(context, DownloadService::class.java)
                 .setAction(DownloadService.START).putExtra(DownloadService.DIRECTORY, directory)
-                .putExtra(DownloadService.CONNECTIONS, connections))
+                .putExtra(DownloadService.CONNECTIONS, connections)
+                .putExtra(DownloadService.SEGMENTED, segmented))
         } catch (error: Exception) {
             starting = false
             throw error
@@ -53,6 +54,7 @@ class DownloadService : Service() {
         internal const val START = "io.github.juniklx.wiiudownloader.START_DOWNLOAD"
         internal const val DIRECTORY = "directory"
         internal const val CONNECTIONS = "connections"
+        internal const val SEGMENTED = "segmented"
         private const val PAUSE = "io.github.juniklx.wiiudownloader.PAUSE_DOWNLOAD"
         private const val RESUME = "io.github.juniklx.wiiudownloader.RESUME_DOWNLOAD"
         private const val CANCEL = "io.github.juniklx.wiiudownloader.CANCEL_DOWNLOAD"
@@ -149,6 +151,7 @@ class DownloadService : Service() {
                 }
                 val directory = intent.getStringExtra(DIRECTORY)
                 val connections = normalizeDownloadConnections(intent.getIntExtra(CONNECTIONS, 4))
+                val segmented = intent.getBooleanExtra(SEGMENTED, true)
                 val expected = File(getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: filesDir, "WiiUDownloader").absolutePath
                 if (directory != expected) {
                     DownloadRuntime.lastError = "Pasta de download inválida."
@@ -164,7 +167,7 @@ class DownloadService : Service() {
                 worker = scope.launch {
                     var failure: String? = null
                     try {
-                        withContext(Dispatchers.IO) { core.startDownloadsWithConnections(expected, connections.toLong()) }
+                        withContext(Dispatchers.IO) { core.startDownloadsWithOptions(expected, connections.toLong(), segmented) }
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
