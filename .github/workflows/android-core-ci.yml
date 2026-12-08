@@ -421,6 +421,7 @@ jobs:
         run: |
           go test -v ./...
           go vet ./...
+          (cd third_party/zarchive-go && go test ./...)
 
       - name: Install and initialize gomobile
         working-directory: android/bridge

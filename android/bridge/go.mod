@@ -10,3 +10,5 @@ require (
 )
 
 replace github.com/Xpl0itU/WiiUDownloader => ../..
+
+replace github.com/Xpl0itU/zarchive-go => ./third_party/zarchive-go
