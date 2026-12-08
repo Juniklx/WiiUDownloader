@@ -697,7 +697,7 @@ func DownloadTitleContents(titleID, outputDirectory string, version int, content
 // Bound the worker count so a reporter cannot create unbounded concurrency.
 func downloadConcurrency(reporter ProgressReporter) int {
 	if policy, ok := reporter.(interface{ DownloadConcurrency() int }); ok {
-		if n := policy.DownloadConcurrency(); n == 4 || n == 8 {
+		if n := policy.DownloadConcurrency(); n >= 4 && n <= 32 && n%4 == 0 {
 			return n
 		}
 	}

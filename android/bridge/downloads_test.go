@@ -105,7 +105,16 @@ func TestTransferSpeedIgnoresExistingFilesAndPause(t *testing.T) {
 func TestAndroidConnectionPolicy(t *testing.T) {
 	p := newAndroidProgress()
 	if p.DownloadConcurrency() != 4 { t.Fatal("default must be 4") }
-	p.connections = 8
-	if p.DownloadConcurrency() != 8 { t.Fatal("expected 8") }
-	if err := NewEngine().StartDownloadsWithConnections("", 1000); err == nil { t.Fatal("unbounded concurrency accepted") }
+	for n := 4; n <= 32; n += 4 {
+		p.connections = n
+		if p.DownloadConcurrency() != n { t.Fatalf("expected %d", n) }
+		if err := NewEngine().StartDownloadsWithConnections("", n); err == nil || err.Error() != "download directory is empty" {
+			t.Fatalf("valid connection count %d rejected: %v", n, err)
+		}
+	}
+	for _, n := range []int{-4, 0, 1, 5, 31, 33, 36, 1000} {
+		if err := NewEngine().StartDownloadsWithConnections("", n); err == nil || err.Error() != "connections must be a multiple of 4 between 4 and 32" {
+			t.Fatalf("invalid connection count %d: %v", n, err)
+		}
+	}
 }

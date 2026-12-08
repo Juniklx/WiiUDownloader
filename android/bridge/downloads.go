@@ -154,7 +154,7 @@ func (e *Engine) StartDownloads(outputDirectory string) error {
 
 // StartDownloadsWithConnections chooses a bounded worker count for this run.
 func (e *Engine) StartDownloadsWithConnections(outputDirectory string, connections int) error {
-	if connections != 4 && connections != 8 { return fmt.Errorf("connections must be 4 or 8") }
+	if connections < 4 || connections > 32 || connections%4 != 0 { return fmt.Errorf("connections must be a multiple of 4 between 4 and 32") }
 	root := strings.TrimSpace(outputDirectory)
 	if root == "" {
 		return fmt.Errorf("download directory is empty")
@@ -199,6 +199,8 @@ func (e *Engine) StartDownloadsWithConnections(outputDirectory string, connectio
 	defer client.CloseIdleConnections()
 	if transport, ok := client.Transport.(*http.Transport); ok {
 		transport.MaxIdleConnsPerHost = connections
+		transport.MaxIdleConns = connections
+		transport.MaxConnsPerHost = connections
 	}
 	for _, index := range pending {
 		if progress.Cancelled() {

@@ -32,7 +32,7 @@ internal object DownloadRuntime {
         private set
     @Volatile var lastError = ""
     fun start(context: Context, directory: String, connections: Int) {
-        require(connections == 4 || connections == 8)
+        require(connections == normalizeDownloadConnections(connections))
         check(!starting && !JSONObject(core.queueJSON()).optBoolean("running")) { "Já existe uma transferência em andamento." }
         lastError = ""
         starting = true
@@ -148,7 +148,7 @@ class DownloadService : Service() {
                     return START_NOT_STICKY
                 }
                 val directory = intent.getStringExtra(DIRECTORY)
-                val connections = intent.getIntExtra(CONNECTIONS, 4).let { if (it == 8) 8 else 4 }
+                val connections = normalizeDownloadConnections(intent.getIntExtra(CONNECTIONS, 4))
                 val expected = File(getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: filesDir, "WiiUDownloader").absolutePath
                 if (directory != expected) {
                     DownloadRuntime.lastError = "Pasta de download inválida."
@@ -259,3 +259,6 @@ internal fun formatDownloadSpeed(bytesPerSecond: Long): String {
     return String.format(java.util.Locale("pt", "BR"), "%.1f MB/s · %.1f Mbps",
         rate / 1_000_000.0, rate * 8 / 1_000_000.0)
 }
+
+internal fun normalizeDownloadConnections(value: Int): Int =
+    if (value in 4..32 && value % 4 == 0) value else 4

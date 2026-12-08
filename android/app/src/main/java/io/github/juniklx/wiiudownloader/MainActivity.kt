@@ -176,7 +176,7 @@ private fun CatalogScreen(
     var queue by remember { mutableStateOf(QueueSnapshot()) }
     var transferMessage by remember { mutableStateOf<String?>(null) }
     val preferences = LocalContext.current.getSharedPreferences("download_settings", Context.MODE_PRIVATE)
-    var connections by remember { mutableStateOf(if (preferences.getInt("connections", 4) == 8) 8 else 4) }
+    var connections by remember { mutableStateOf(normalizeDownloadConnections(preferences.getInt("connections", 4))) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(query, selectedCategory, selectedRegion, catalogLoaded) {
@@ -285,12 +285,12 @@ private fun CatalogScreen(
             }
 
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (count in listOf(4, 8)) {
+                for (count in 4..32 step 4) {
                     FilterChip(selected = (if (queue.running) queue.connections else connections) == count,
                         enabled = !queue.running, onClick = {
                             connections = count
                             preferences.edit().putInt("connections", count).apply()
-                        }, label = { Text(if (count == 4) "4 conexões" else "8 conexões · rápido") })
+                        }, label = { Text(if (count == 4) "4 · padrão" else "$count conexões") })
                 }
             }
             QueuePanel(
