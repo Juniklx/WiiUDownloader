@@ -835,38 +835,46 @@ private fun primarySharedParent(uri: Uri, output: File): File? {
     return parent
 }
 
-// Os.rename is a native rename, not a copy. Reserve the destination with
-// exclusive creation to avoid replacing pre-existing user files/directories.
-// If rename is denied or crosses filesystems, remove our empty reservation
-// and let the SAF fallback handle the copy.
-private fun tryNativeMove(source: File, parent: File?): Boolean {
+// Reserve the final name through SAF, then reuse that same document
+// if Android refuses the native rename. Never create a second raw-path
+// placeholder or require raw-path deletion before starting the fallback.
+private fun requireEmptyReservation(source: File, dest: DocumentFile) {
+    check(dest.name == source.name) { "Nome de destino diferente da origem." }
+    if (source.isDirectory) {
+        check(dest.isDirectory && dest.listFiles().isEmpty()) { "A pasta de destino não está vazia." }
+    } else {
+        check(dest.isFile && dest.length() == 0L) { "O arquivo de destino não está vazio." }
+    }
+}
+
+private fun tryNativeMove(source: File, parent: File?, dest: DocumentFile): Boolean {
     if (parent == null || !parent.isDirectory) return false
+    if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) return false
+    requireEmptyReservation(source, dest)
     val target = File(parent, source.name)
     check(target.canonicalFile != source.canonicalFile) { "O destino é a própria origem." }
-    check(!target.exists() && !java.nio.file.Files.isSymbolicLink(target.toPath())) { "Já existe um item com esse nome no destino." }
-    val isDirectory = source.isDirectory
-    val reserved = try {
-        if (isDirectory) target.mkdir() else target.createNewFile()
-    } catch (_: java.io.IOException) {
-        return false
-    } catch (_: SecurityException) {
-        return false
-    }
-    if (!reserved) {
-        check(!target.exists()) { "Já existe um item com esse nome no destino." }
-        return false
-    }
-    try {
+    val documentId = runCatching { android.provider.DocumentsContract.getDocumentId(dest.uri) }.getOrNull()
+        ?: return false
+    if (dest.uri.authority != "com.android.externalstorage.documents" || !documentId.startsWith("primary:")) return false
+    val resolved = File(Environment.getExternalStorageDirectory(), documentId.substringAfter("primary:")).canonicalFile
+    if (resolved != target.canonicalFile || java.nio.file.Files.isSymbolicLink(target.toPath())) return false
+    // The provider-created reservation must actually be visible in the raw
+    // filesystem before attempting to replace it with a single native rename.
+    if (source.isDirectory) {
+        if (!target.isDirectory || target.list()?.isEmpty() != true) return false
+    } else if (!target.isFile || target.length() != 0L) return false
+    return try {
         Os.rename(source.absolutePath, target.absolutePath)
-        return true
-    } catch (_: ErrnoException) {
+        true
+    } catch (error: ErrnoException) {
+        android.util.Log.i("WiiUDownloader", "Native move denied (errno=${error.errno}); using SAF reservation")
         check(source.exists()) { "Não foi possível confirmar o estado da origem." }
-        check(target.delete()) { "Não foi possível remover o destino temporário vazio." }
-        return false
+        requireEmptyReservation(source, dest)
+        false
     } catch (_: SecurityException) {
         check(source.exists()) { "Não foi possível confirmar o estado da origem." }
-        check(target.delete()) { "Não foi possível remover o destino temporário vazio." }
-        return false
+        requireEmptyReservation(source, dest)
+        false
     }
 }
 
@@ -913,19 +921,23 @@ private suspend fun exportArchive(context: Context, source: File, output: File, 
     val directParent = primarySharedParent(uri, output)
     if (move) {
         check(directParent != null) { "Para mover, escolha o armazenamento interno compartilhado." }
-        currentCoroutineContext().ensureActive()
-        if (tryNativeMove(source, directParent)) return "WUA movido diretamente, sem cópia."
     }
     val length = source.length()
     val modified = source.lastModified()
     val dest = createNamedDocument(parent, source.name)
     var complete = false
     try {
+        requireEmptyReservation(source, dest)
+        currentCoroutineContext().ensureActive()
+        if (move && tryNativeMove(source, directParent, dest)) {
+            complete = true
+            return "WUA movido diretamente, sem cópia."
+        }
         copySizedFile(context, source, dest, length)
         currentCoroutineContext().ensureActive()
         complete = true
     } finally {
-        if (!complete) runCatching { dest.delete() }
+        if (!complete && source.exists()) runCatching { dest.delete() }
     }
     if (!move) return "WUA exportado (tamanho conferido)."
     requireManagedArchive(source, output)
@@ -978,14 +990,17 @@ private suspend fun exportVerifiedFolder(context: Context, source: File, output:
     check(parent.findFile(source.name) == null) { "Já existe uma pasta com esse nome no destino. Escolha outra pasta." }
     if (move) {
         check(targetParent != null) { "Para mover, escolha uma pasta do armazenamento interno compartilhado." }
-        currentCoroutineContext().ensureActive()
-        if (tryNativeMove(source, targetParent)) return "Pasta extraída movida diretamente, sem cópia. Backup NUS preservado."
     }
-    val entries = snapshotExtracted(source)
     val dest = parent.createDirectory(source.name) ?: error("Não foi possível criar a pasta de destino.")
     var verified = false
     try {
-        check(dest.name == source.name) { "O provedor alterou o nome da pasta de destino." }
+        requireEmptyReservation(source, dest)
+        currentCoroutineContext().ensureActive()
+        if (move && tryNativeMove(source, targetParent, dest)) {
+            verified = true
+            return "Pasta extraída movida diretamente, sem cópia. Backup NUS preservado."
+        }
+        val entries = snapshotExtracted(source)
         val directories = mutableMapOf("" to dest)
         for (entry in entries) {
             currentCoroutineContext().ensureActive()
@@ -1006,7 +1021,7 @@ private suspend fun exportVerifiedFolder(context: Context, source: File, output:
         currentCoroutineContext().ensureActive()
         verified = true
     } finally {
-        if (!verified) {
+        if (!verified && source.exists()) {
             // Remove only the freshly created destination, never any pre-existing folder.
             runCatching { dest.delete() }
         }
