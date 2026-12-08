@@ -399,6 +399,10 @@ jobs:
           WIIU_TEST_TMD_PATH=/tmp/botw.tmd WIIU_TEST_SYSTEM_CETK_PATH=/tmp/system-ccs.cetk go test -run 'TestVerifyLive(BOTWTMD|WiiUXSCertificate)' .
           go vet ./...
 
+      - name: Resolve pinned Android bridge modules
+        working-directory: android/bridge
+        run: go mod tidy
+
       - name: Test Android bridge
         working-directory: android/bridge
         run: |
