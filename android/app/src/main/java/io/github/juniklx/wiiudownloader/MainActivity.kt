@@ -1,6 +1,11 @@
 package io.github.juniklx.wiiudownloader
 
 import android.os.Bundle
+import android.os.Build
+import android.content.Intent
+import android.provider.Settings
+import android.system.Os
+import android.system.ErrnoException
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
@@ -57,7 +62,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 
 private const val MAX_RESULTS = 5000
 
@@ -484,7 +488,6 @@ private fun LocalConversionScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var resultPath by remember { mutableStateOf<String?>(null) }
     var archives by remember { mutableStateOf(emptyList<File>()) }
-    var pendingExport by remember { mutableStateOf<ArchiveExport?>(null) }
     var pendingFolderExport by remember { mutableStateOf<ArchiveExport?>(null) }
     var pendingFolderMove by remember { mutableStateOf<File?>(null) }
     var pendingDelete by remember { mutableStateOf<File?>(null) }
@@ -525,48 +528,27 @@ private fun LocalConversionScreen(
         }
     }
 
-    val saveArchive = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val request = pendingExport
-        pendingExport = null
-        if (uri != null && request != null) {
-            copying = true
-            message = null
-            progressText = "Copiando e verificando SHA-256…"
-            scope.launch {
-                try {
-                    val result = withContext(Dispatchers.IO) {
-                        copyVerifiedArchive(context, request.file, outputDirectory, uri, request.move)
-                    }
-                    message = result
-                    if (request.move && !request.file.exists()) resultPath = null
-                    refresh()
-                } catch (error: Exception) {
-                    message = "Falha na exportação: ${error.message ?: "erro desconhecido"}. Confira o arquivo original e o destino."
-                } finally {
-                    copying = false
-                    progressText = null
-                }
-            }
-        }
-    }
-
     val saveExtracted = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val request = pendingFolderExport
         pendingFolderExport = null
         if (uri != null && request != null) {
             copying = true
             message = null
-            progressText = "Copiando e verificando a pasta extraída…"
+            progressText = if (request.move) "Movendo (tentativa nativa; cópia se necessário)…" else "Exportando arquivos…"
             scope.launch {
                 try {
                     val result = withContext(Dispatchers.IO) {
                         if (parseQueue(queueJson()).running) error("Aguarde o término da transferência.")
-                        exportVerifiedFolder(context, request.file, outputDirectory, uri, request.move)
+                        if (request.file.isDirectory) {
+                            exportVerifiedFolder(context, request.file, outputDirectory, uri, request.move)
+                        } else {
+                            exportArchive(context, request.file, outputDirectory, uri, request.move)
+                        }
                     }
                     message = result
                     if (request.move && !request.file.exists()) resultPath = null
                 } catch (error: Exception) {
-                    message = "Falha na exportação da pasta: ${error.message ?: "erro desconhecido"}"
+                    message = "Falha: ${error.message ?: "erro desconhecido"}"
                 } finally {
                     copying = false
                     progressText = null
@@ -580,7 +562,7 @@ private fun LocalConversionScreen(
         AlertDialog(
             onDismissRequest = { pendingFolderMove = null },
             title = { Text("Mover pasta extraída?") },
-            text = { Text("Escolha uma pasta compartilhada. Todos os arquivos serão copiados e verificados por SHA-256 antes de remover a pasta extraída do aplicativo. O backup NUS será preservado.") },
+            text = { Text("Escolha uma pasta compartilhada. O aplicativo tentará mover diretamente. Se o Android bloquear, copiará os arquivos e conferirá os tamanhos antes de remover a origem. O backup NUS será preservado.") },
             confirmButton = {
                 TextButton(onClick = {
                     pendingFolderMove = null
@@ -624,12 +606,12 @@ private fun LocalConversionScreen(
         AlertDialog(
             onDismissRequest = { pendingMove = null },
             title = { Text("Mover WUA?") },
-            text = { Text("Escolha o destino. O original só será excluído se a cópia tiver o mesmo tamanho e SHA-256. Se a verificação falhar, ele será preservado.") },
+            text = { Text("Escolha a pasta de destino. Tentaremos mover diretamente. Se não for permitido, será feita uma cópia com conferência de tamanho antes de remover a origem.") },
             confirmButton = {
                 TextButton(onClick = {
                     pendingMove = null
-                    pendingExport = ArchiveExport(archive, true)
-                    saveArchive.launch(archive.name)
+                    pendingFolderExport = ArchiveExport(archive, true)
+                    saveExtracted.launch(null)
                 }) { Text("Escolher destino") }
             },
             dismissButton = { TextButton(onClick = { pendingMove = null }) { Text("Cancelar") } }
@@ -648,6 +630,20 @@ private fun LocalConversionScreen(
                 OutlinedButton(enabled = !busy && !copying, onClick = { scope.launch { refresh() } }) { Text("Atualizar") }
             }
             OutlinedButton(enabled = !busy && !copying, onClick = { importBackup.launch(null) }, modifier = Modifier.fillMaxWidth()) { Text("Importar pasta de jogo") }
+            if (Build.VERSION.SDK_INT >= 30) {
+                OutlinedButton(enabled = !busy && !copying, onClick = {
+                    if (Environment.isExternalStorageManager()) {
+                        message = "Acesso amplo já autorizado. O Android ainda pode bloquear algumas movimentações."
+                    } else {
+                        try {
+                            context.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                Uri.parse("package:" + context.packageName)))
+                        } catch (_: Exception) {
+                            message = "Permissão opcional indisponível. A cópia pelo seletor continua funcionando."
+                        }
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text("Permitir acesso amplo (movimento rápido)") }
+            }
             Text("Escolha um backup Wii U disponível no armazenamento do aplicativo ou importe uma pasta externa.",
                 style = MaterialTheme.typography.bodySmall)
             Text("Os arquivos originais são preservados. WUA a partir de NUS requer espaço temporário para extração e compactação.",
@@ -735,8 +731,8 @@ private fun LocalConversionScreen(
                             Text(formatBytes(archive.length()), style = MaterialTheme.typography.labelSmall)
                             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(enabled = !busy && !copying, onClick = {
-                                    pendingExport = ArchiveExport(archive, false)
-                                    saveArchive.launch(archive.name)
+                                    pendingFolderExport = ArchiveExport(archive, false)
+                                    saveExtracted.launch(null)
                                 }) { Text("Exportar") }
                                 OutlinedButton(enabled = !busy && !copying, onClick = { pendingMove = archive }) { Text("Mover") }
                                 OutlinedButton(enabled = !busy && !copying, onClick = { pendingDelete = archive }) { Text("Excluir") }
@@ -823,60 +819,120 @@ private fun requireManagedArchive(file: File, directory: File) {
         file.canonicalFile.parentFile == directory.canonicalFile) { "Arquivo WUA fora da pasta gerenciada." }
 }
 
-// SAF destinations may be remote or write-only. Never remove the source unless
-// the destination can be opened again and independently matches the source.
-private fun copyVerifiedArchive(context: Context, source: File, directory: File, uri: Uri, move: Boolean): String {
-    requireManagedArchive(source, directory)
-    val resolver = context.contentResolver
-    val length = source.length()
-    val modified = source.lastModified()
-    val sourceDigest = MessageDigest.getInstance("SHA-256")
-    val destinationDigest = MessageDigest.getInstance("SHA-256")
-    val buffer = ByteArray(256 * 1024)
-    var written = 0L
-    val documentId = runCatching { android.provider.DocumentsContract.getDocumentId(uri) }.getOrNull()
-    val primaryPath = documentId?.takeIf {
-        uri.authority == "com.android.externalstorage.documents" && it.startsWith("primary:")
-    }?.substringAfter("primary:")
-    val resolved = when {
-        uri.scheme == "file" -> uri.path?.let { File(it) }
-        primaryPath != null -> File(Environment.getExternalStorageDirectory(), primaryPath)
-        else -> null
-    }
-    check(resolved?.canonicalFile != source.canonicalFile) { "O destino é o próprio arquivo de origem." }
+// Resolve only the Android external-storage provider's primary tree.
+// The SAF grant alone does not grant direct filesystem access.
+private fun primarySharedParent(uri: Uri, output: File): File? {
+    if (uri.authority != "com.android.externalstorage.documents") return null
+    val id = runCatching { android.provider.DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+        ?: return null
+    if (!id.startsWith("primary:")) return null
+    val root = Environment.getExternalStorageDirectory().canonicalFile
+    val parent = File(root, id.substringAfter("primary:")).canonicalFile
+    check(parent.toPath().startsWith(root.toPath())) { "Destino fora do armazenamento compartilhado." }
+    val restricted = listOf(File(root, "Android/data"), File(root, "Android/obb"))
+    check(restricted.none { parent.toPath().startsWith(it.canonicalFile.toPath()) } &&
+        !parent.toPath().startsWith(output.canonicalFile.toPath())) { "Escolha uma pasta compartilhada fora de Android/data." }
+    return parent
+}
 
-    (resolver.openOutputStream(uri, "wt") ?: error("Não foi possível abrir o destino.")).use { out ->
+// Os.rename is a native rename, not a copy. Reserve the destination with
+// exclusive creation to avoid replacing pre-existing user files/directories.
+// If rename is denied or crosses filesystems, remove our empty reservation
+// and let the SAF fallback handle the copy.
+private fun tryNativeMove(source: File, parent: File?): Boolean {
+    if (parent == null || !parent.isDirectory) return false
+    val target = File(parent, source.name)
+    check(target.canonicalFile != source.canonicalFile) { "O destino é a própria origem." }
+    check(!target.exists() && !java.nio.file.Files.isSymbolicLink(target.toPath())) { "Já existe um item com esse nome no destino." }
+    val isDirectory = source.isDirectory
+    val reserved = try {
+        if (isDirectory) target.mkdir() else target.createNewFile()
+    } catch (_: java.io.IOException) {
+        return false
+    } catch (_: SecurityException) {
+        return false
+    }
+    if (!reserved) {
+        check(!target.exists()) { "Já existe um item com esse nome no destino." }
+        return false
+    }
+    try {
+        Os.rename(source.absolutePath, target.absolutePath)
+        return true
+    } catch (_: ErrnoException) {
+        check(source.exists()) { "Não foi possível confirmar o estado da origem." }
+        check(target.delete()) { "Não foi possível remover o destino temporário vazio." }
+        return false
+    } catch (_: SecurityException) {
+        check(source.exists()) { "Não foi possível confirmar o estado da origem." }
+        check(target.delete()) { "Não foi possível remover o destino temporário vazio." }
+        return false
+    }
+}
+
+private suspend fun copySizedFile(context: Context, source: File, dest: DocumentFile, expected: Long) {
+    val resolver = context.contentResolver
+    val modified = source.lastModified()
+    val buffer = ByteArray(1024 * 1024)
+    var written = 0L
+    (resolver.openOutputStream(dest.uri, "wt") ?: error("Não foi possível abrir ${source.name}")).use { out ->
         source.inputStream().use { input ->
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val n = input.read(buffer)
                 if (n < 0) break
                 out.write(buffer, 0, n)
-                sourceDigest.update(buffer, 0, n)
                 written += n
             }
         }
         out.flush()
     }
-    check(written == length && source.length() == length && source.lastModified() == modified) {
-        "O arquivo original mudou durante a cópia."
-    }
-    var read = 0L
-    (resolver.openInputStream(uri) ?: error("O destino não permite verificar a cópia.")).use { input ->
-        while (true) {
-            val n = input.read(buffer)
-            if (n < 0) break
-            destinationDigest.update(buffer, 0, n)
-            read += n
+    check(written == expected && source.length() == expected && source.lastModified() == modified &&
+        dest.isFile && dest.length() == expected) { "Tamanho incorreto após cópia: ${source.name}" }
+}
+
+private fun createNamedDocument(parent: DocumentFile, name: String): DocumentFile {
+    val created = parent.createFile("application/octet-stream", name)
+        ?: error("Falha ao criar $name")
+    try {
+        if (created.name != name) {
+            check(created.renameTo(name) && created.name == name) { "Nome de arquivo alterado: $name" }
         }
+        return created
+    } catch (error: Exception) {
+        runCatching { created.delete() }
+        throw error
     }
-    check(read == written && MessageDigest.isEqual(sourceDigest.digest(), destinationDigest.digest())) {
-        "A cópia não passou na verificação de tamanho e SHA-256."
+}
+
+private suspend fun exportArchive(context: Context, source: File, output: File, uri: Uri, move: Boolean): String {
+    requireManagedArchive(source, output)
+    val parent = DocumentFile.fromTreeUri(context, uri) ?: error("Pasta de destino indisponível.")
+    check(parent.isDirectory && parent.canWrite()) { "Escolha uma pasta com permissão de escrita." }
+    check(parent.findFile(source.name) == null) { "Já existe um arquivo com esse nome no destino." }
+    val directParent = primarySharedParent(uri, output)
+    if (move) {
+        check(directParent != null) { "Para mover, escolha o armazenamento interno compartilhado." }
+        currentCoroutineContext().ensureActive()
+        if (tryNativeMove(source, directParent)) return "WUA movido diretamente, sem cópia."
     }
-    if (!move) return "WUA exportado e verificado por SHA-256."
-    requireManagedArchive(source, directory)
-    check(source.length() == length && source.lastModified() == modified) { "O original mudou após a cópia." }
-    if (!source.delete()) return "Cópia verificada, mas o original não pôde ser excluído."
-    return "WUA movido com sucesso. Cópia verificada e original removido."
+    val length = source.length()
+    val modified = source.lastModified()
+    val dest = createNamedDocument(parent, source.name)
+    var complete = false
+    try {
+        copySizedFile(context, source, dest, length)
+        currentCoroutineContext().ensureActive()
+        complete = true
+    } finally {
+        if (!complete) runCatching { dest.delete() }
+    }
+    if (!move) return "WUA exportado (tamanho conferido)."
+    requireManagedArchive(source, output)
+    check(source.length() == length && source.lastModified() == modified) { "O original mudou; a cópia foi mantida." }
+    currentCoroutineContext().ensureActive()
+    if (!source.delete()) return "Cópia concluída, mas o original não pôde ser excluído."
+    return "WUA movido por cópia (movimentação direta indisponível)."
 }
 
 
@@ -915,81 +971,35 @@ private fun snapshotExtracted(source: File): List<ExtractedEntry> {
 
 private suspend fun exportVerifiedFolder(context: Context, source: File, output: File, uri: Uri, move: Boolean): String {
     requireManagedExtracted(source, output)
-    val resolver = context.contentResolver
     val parent = DocumentFile.fromTreeUri(context, uri) ?: error("Pasta de destino indisponível.")
     check(parent.isDirectory && parent.canWrite()) { "Escolha uma pasta com permissão de escrita." }
 
-    // Reject destinations within the app's managed tree. A move is allowed
-    // only to a primary shared-storage folder, not to opaque/cloud providers.
-    val treeId = runCatching { android.provider.DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
-    val primaryPath = treeId?.takeIf {
-        uri.authority == "com.android.externalstorage.documents" && it.startsWith("primary:")
-    }?.substringAfter("primary:")
-    val targetParent = primaryPath?.let { File(Environment.getExternalStorageDirectory(), it).canonicalFile }
-    if (move) check(targetParent != null) { "Para mover, escolha uma pasta do armazenamento interno compartilhado." }
-    if (targetParent != null) {
-        val managedRoot = output.canonicalFile.parentFile ?: error("Diretório inválido.")
-        check(!targetParent.toPath().startsWith(managedRoot.toPath())) {
-            "Escolha uma pasta fora do armazenamento do aplicativo."
-        }
-    }
-
-    val entries = snapshotExtracted(source)
+    val targetParent = primarySharedParent(uri, output)
     check(parent.findFile(source.name) == null) { "Já existe uma pasta com esse nome no destino. Escolha outra pasta." }
+    if (move) {
+        check(targetParent != null) { "Para mover, escolha uma pasta do armazenamento interno compartilhado." }
+        currentCoroutineContext().ensureActive()
+        if (tryNativeMove(source, targetParent)) return "Pasta extraída movida diretamente, sem cópia. Backup NUS preservado."
+    }
+    val entries = snapshotExtracted(source)
     val dest = parent.createDirectory(source.name) ?: error("Não foi possível criar a pasta de destino.")
     var verified = false
     try {
         check(dest.name == source.name) { "O provedor alterou o nome da pasta de destino." }
         val directories = mutableMapOf("" to dest)
-        val buffer = ByteArray(256 * 1024)
         for (entry in entries) {
             currentCoroutineContext().ensureActive()
             val local = File(source, entry.relative)
             val name = local.name
             val parentKey = entry.relative.substringBeforeLast('/', "")
             val remoteParent = directories[parentKey] ?: error("Pasta pai ausente: $parentKey")
-            check(remoteParent.findFile(name) == null) { "Destino duplicado: ${entry.relative}" }
             if (entry.directory) {
                 val child = remoteParent.createDirectory(name) ?: error("Falha ao criar ${entry.relative}")
                 check(child.name == name) { "Nome de pasta alterado: ${entry.relative}" }
                 directories[entry.relative] = child
             } else {
-                val created = remoteParent.createFile("application/octet-stream", name)
-                    ?: error("Falha ao criar ${entry.relative}")
-                // Some providers add a MIME-based extension; retain exact game paths.
-                if (created.name != name) {
-                    check(created.renameTo(name) && created.name == name) { "Nome de arquivo alterado: ${entry.relative}" }
-                }
-                val inputHash = MessageDigest.getInstance("SHA-256")
-                val outputHash = MessageDigest.getInstance("SHA-256")
-                var written = 0L
-                (resolver.openOutputStream(created.uri, "wt") ?: error("Não foi possível abrir ${entry.relative}")).use { out ->
-                    local.inputStream().use { input ->
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            out.write(buffer, 0, n)
-                            inputHash.update(buffer, 0, n)
-                            written += n
-                        }
-                    }
-                    out.flush()
-                }
-                var read = 0L
-                (resolver.openInputStream(created.uri) ?: error("Não foi possível verificar ${entry.relative}")).use { input ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        outputHash.update(buffer, 0, n)
-                        read += n
-                    }
-                }
-                check(written == entry.size && read == written &&
-                    MessageDigest.isEqual(inputHash.digest(), outputHash.digest())) {
-                    "Falha de integridade: ${entry.relative}"
-                }
+                val created = createNamedDocument(remoteParent, name)
+                copySizedFile(context, local, created, entry.size)
             }
         }
         check(snapshotExtracted(source) == entries) { "A pasta original mudou durante a cópia." }
@@ -1001,7 +1011,7 @@ private suspend fun exportVerifiedFolder(context: Context, source: File, output:
             runCatching { dest.delete() }
         }
     }
-    if (!move) return "Pasta extraída exportada e verificada: ${source.name}"
+    if (!move) return "Pasta extraída exportada (tamanhos conferidos): ${source.name}"
     requireManagedExtracted(source, output)
     currentCoroutineContext().ensureActive()
     // Rename to an isolated cleanup path first. The verified external copy
@@ -1009,5 +1019,5 @@ private suspend fun exportVerifiedFolder(context: Context, source: File, output:
     val cleanup = File(output, ".moved-" + java.util.UUID.randomUUID().toString())
     if (!source.renameTo(cleanup)) return "Pasta exportada e verificada, mas o original não pôde ser movido."
     if (!cleanup.deleteRecursively()) return "Pasta movida e verificada; limpeza interna incompleta: ${cleanup.name}"
-    return "Pasta extraída movida e verificada. Backup NUS preservado."
+    return "Pasta extraída movida por cópia (movimentação direta indisponível). Backup NUS preservado."
 }
