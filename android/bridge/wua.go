@@ -177,8 +177,8 @@ func readWUATitleFolder(src string) (string, error) {
 		TitleID string `xml:"title_id"`
 	}
 	if err := readWUAXML(src, "meta/meta.xml", &meta); err != nil { return "", err }
-	if metaID := strings.TrimSpace(meta.TitleID); metaID != "" && !strings.EqualFold(metaID, id) {
-		return "", fmt.Errorf("title ID mismatch between code/app.xml and meta/meta.xml")
+	if metaID := strings.TrimSpace(meta.TitleID); metaID != "" && !compatibleWUAMetaTitleID(id, metaID) {
+		return "", fmt.Errorf("incompatible title IDs: code/app.xml=%s, meta/meta.xml=%s", id, metaID)
 	}
 	return fmt.Sprintf("%s_v%d", strings.ToLower(id), version), nil
 }
@@ -195,4 +195,18 @@ func readWUAXML(src, name string, target any) error {
 		return fmt.Errorf("parse %s: %w", name, err)
 	}
 	return nil
+}
+
+
+// An update's menu metadata may identify the corresponding base game.
+// Keep the app.xml title ID authoritative (as in Fractal), and permit only
+// the update-to-base relationship for exactly the same lower 32-bit ID.
+func compatibleWUAMetaTitleID(appID, metaID string) bool {
+	if !wuaTitleID.MatchString(appID) || !wuaTitleID.MatchString(metaID) { return false }
+	appID = strings.ToLower(appID)
+	metaID = strings.ToLower(metaID)
+	if appID == metaID { return true }
+	return strings.HasPrefix(appID, "0005000e") &&
+		strings.HasPrefix(metaID, "00050000") &&
+		appID[8:] == metaID[8:]
 }

@@ -90,3 +90,57 @@ func TestWUARejectsMissingOrMalformedMetadata(t *testing.T) {
 		})
 	}
 }
+
+
+func TestUpdateWUARoundTrip(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root,"source")
+	for _, dir := range []string{"code","content","meta"} {
+		if err := os.MkdirAll(filepath.Join(src,dir),0755);err!=nil{t.Fatal(err)}
+	}
+	files := map[string][]byte{
+		"code/app.xml": []byte("<app><title_id>0005000E101C9500</title_id><title_version>00D0</title_version></app>"),
+		"code/cos.xml": []byte("<app><argstr>demo.rpx</argstr></app>"),
+		"meta/meta.xml": []byte("<menu><title_id>00050000101C9500</title_id></menu>"),
+		"content/demo.bin": bytes.Repeat([]byte("update"),16000),
+	}
+	for name,data := range files { if err:=os.WriteFile(filepath.Join(src,name),data,0644);err!=nil{t.Fatal(err)} }
+	dst:=filepath.Join(root,"update.wua")
+	if err:=exportWUA(src,dst);err!=nil{t.Fatal(err)}
+	r,err:=zarchive.OpenFromFile(dst)
+	if err!=nil{t.Fatal(err)}
+	defer r.Close()
+	if err:=r.VerifyIntegrity();err!=nil{t.Fatal(err)}
+	const titleFolder="0005000e101c9500_v208"
+	for name,expected:=range files {
+		h:=r.LookUp(titleFolder+"/"+name,true,false)
+		if h==zarchive.InvalidNode || r.GetFileSize(h)!=uint64(len(expected)){t.Fatalf("missing update file %s",name)}
+		buf:=make([]byte,len(expected))
+		n,err:=r.ReadFromFile(h,0,uint64(len(buf)),buf)
+		if err!=nil || n!=uint64(len(buf)) || !bytes.Equal(buf,expected){t.Fatalf("update readback mismatch: %s",name)}
+	}
+	if tool:=os.Getenv("WIIU_WUA_CPP_TOOL");tool!=""{
+		extracted:=filepath.Join(root,"cpp-update")
+		if output,err:=exec.Command(tool,dst,extracted).CombinedOutput();err!=nil{t.Fatalf("native update extraction: %v %s",err,output)}
+		for name,expected:=range files {
+			actual,err:=os.ReadFile(filepath.Join(extracted,titleFolder,name))
+			if err!=nil || !bytes.Equal(actual,expected){t.Fatalf("native update mismatch: %s: %v",name,err)}
+		}
+	}
+}
+
+func TestCompatibleWUAMetaTitleID(t *testing.T) {
+	for _, tc := range []struct{app,meta string; allowed bool}{
+		{"0005000E101C9500","00050000101C9500",true},
+		{"0005000e101c9500","0005000E101C9500",true},
+		{"00050000101C9500","00050000101C9500",true},
+		{"0005000E101C9500","00050000101C9400",false},
+		{"00050000101C9500","0005000E101C9500",false},
+		{"0005000E101C9500","0005000C101C9500",false},
+		{"0005000E101C9500","invalid",false},
+	} {
+		if actual:=compatibleWUAMetaTitleID(tc.app,tc.meta);actual!=tc.allowed{
+			t.Errorf("app=%s meta=%s: got %v want %v",tc.app,tc.meta,actual,tc.allowed)
+		}
+	}
+}
