@@ -49,6 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.juniklx.wiiudownloader.bridge.Bridge
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -483,6 +485,8 @@ private fun LocalConversionScreen(
     var resultPath by remember { mutableStateOf<String?>(null) }
     var archives by remember { mutableStateOf(emptyList<File>()) }
     var pendingExport by remember { mutableStateOf<ArchiveExport?>(null) }
+    var pendingFolderExport by remember { mutableStateOf<ArchiveExport?>(null) }
+    var pendingFolderMove by remember { mutableStateOf<File?>(null) }
     var pendingDelete by remember { mutableStateOf<File?>(null) }
     var pendingMove by remember { mutableStateOf<File?>(null) }
     var freeBytes by remember { mutableStateOf(0L) }
@@ -544,6 +548,48 @@ private fun LocalConversionScreen(
                 }
             }
         }
+    }
+
+    val saveExtracted = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val request = pendingFolderExport
+        pendingFolderExport = null
+        if (uri != null && request != null) {
+            copying = true
+            message = null
+            progressText = "Copiando e verificando a pasta extraída…"
+            scope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        if (parseQueue(queueJson()).running) error("Aguarde o término da transferência.")
+                        exportVerifiedFolder(context, request.file, outputDirectory, uri, request.move)
+                    }
+                    message = result
+                    if (request.move && !request.file.exists()) resultPath = null
+                } catch (error: Exception) {
+                    message = "Falha na exportação da pasta: ${error.message ?: "erro desconhecido"}"
+                } finally {
+                    copying = false
+                    progressText = null
+                    refresh()
+                }
+            }
+        }
+    }
+
+    pendingFolderMove?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { pendingFolderMove = null },
+            title = { Text("Mover pasta extraída?") },
+            text = { Text("Escolha uma pasta compartilhada. Todos os arquivos serão copiados e verificados por SHA-256 antes de remover a pasta extraída do aplicativo. O backup NUS será preservado.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingFolderMove = null
+                    pendingFolderExport = ArchiveExport(folder, true)
+                    saveExtracted.launch(null)
+                }) { Text("Escolher destino") }
+            },
+            dismissButton = { TextButton(onClick = { pendingFolderMove = null }) { Text("Cancelar") } }
+        )
     }
 
     pendingDelete?.let { archive ->
@@ -664,6 +710,18 @@ private fun LocalConversionScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(backup.name, style = MaterialTheme.typography.bodyMedium)
                                 Text((if (backup.extracted) "Extraído" else "NUS") + " · " + formatBytes(backup.bytes), style = MaterialTheme.typography.labelSmall)
+                                if (backup.extracted && File(backup.path).parentFile == outputDirectory) {
+                                    Text("Pasta convertida · code / content / meta", style = MaterialTheme.typography.labelSmall)
+                                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(enabled = !busy && !copying, onClick = {
+                                            pendingFolderExport = ArchiveExport(File(backup.path), false)
+                                            saveExtracted.launch(null)
+                                        }) { Text("Exportar pasta") }
+                                        OutlinedButton(enabled = !busy && !copying, onClick = {
+                                            pendingFolderMove = File(backup.path)
+                                        }) { Text("Mover pasta") }
+                                    }
+                                }
                             }
                         }
                     }
@@ -819,4 +877,137 @@ private fun copyVerifiedArchive(context: Context, source: File, directory: File,
     check(source.length() == length && source.lastModified() == modified) { "O original mudou após a cópia." }
     if (!source.delete()) return "Cópia verificada, mas o original não pôde ser excluído."
     return "WUA movido com sucesso. Cópia verificada e original removido."
+}
+
+
+// Export only a completed extracted result directly beneath Exportados.
+// SAF is used for shared storage; no root, shell or broad storage access.
+private data class ExtractedEntry(val relative: String, val directory: Boolean, val size: Long, val modified: Long)
+
+private fun requireManagedExtracted(source: File, output: File) {
+    check(source.isDirectory && !java.nio.file.Files.isSymbolicLink(source.toPath()) &&
+        source.canonicalFile.parentFile == output.canonicalFile && !source.name.startsWith(".")) {
+        "Pasta extraída fora do diretório de conversão."
+    }
+    check(listOf("code", "content", "meta").all { File(source, it).isDirectory } &&
+        File(source, "meta/meta.xml").isFile) { "Pasta extraída incompleta." }
+    check(!File(source, "title.tmd").exists() && !File(source, "title.tik").exists()) {
+        "Não é permitido mover o backup NUS por esta opção."
+    }
+}
+
+private fun snapshotExtracted(source: File): List<ExtractedEntry> {
+    val entries = mutableListOf<ExtractedEntry>()
+    fun visit(dir: File, prefix: String, depth: Int) {
+        check(depth <= 64) { "Estrutura profunda demais." }
+        val children = dir.listFiles() ?: error("Não foi possível listar ${dir.name}.")
+        for (child in children.sortedBy { it.name }) {
+            check(!java.nio.file.Files.isSymbolicLink(child.toPath())) { "Link simbólico não permitido." }
+            val relative = if (prefix.isEmpty()) child.name else "$prefix/${child.name}"
+            check(child.isDirectory || child.isFile) { "Arquivo não suportado: $relative" }
+            entries.add(ExtractedEntry(relative, child.isDirectory, if (child.isDirectory) 0L else child.length(), child.lastModified()))
+            if (child.isDirectory) visit(child, relative, depth + 1)
+        }
+    }
+    visit(source, "", 0)
+    return entries
+}
+
+private suspend fun exportVerifiedFolder(context: Context, source: File, output: File, uri: Uri, move: Boolean): String {
+    requireManagedExtracted(source, output)
+    val resolver = context.contentResolver
+    val parent = DocumentFile.fromTreeUri(context, uri) ?: error("Pasta de destino indisponível.")
+    check(parent.isDirectory && parent.canWrite()) { "Escolha uma pasta com permissão de escrita." }
+
+    // Reject destinations within the app's managed tree. A move is allowed
+    // only to a primary shared-storage folder, not to opaque/cloud providers.
+    val treeId = runCatching { android.provider.DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+    val primaryPath = treeId?.takeIf {
+        uri.authority == "com.android.externalstorage.documents" && it.startsWith("primary:")
+    }?.substringAfter("primary:")
+    val targetParent = primaryPath?.let { File(Environment.getExternalStorageDirectory(), it).canonicalFile }
+    if (move) check(targetParent != null) { "Para mover, escolha uma pasta do armazenamento interno compartilhado." }
+    if (targetParent != null) {
+        val managedRoot = output.canonicalFile.parentFile ?: error("Diretório inválido.")
+        check(!targetParent.toPath().startsWith(managedRoot.toPath())) {
+            "Escolha uma pasta fora do armazenamento do aplicativo."
+        }
+    }
+
+    val entries = snapshotExtracted(source)
+    check(parent.findFile(source.name) == null) { "Já existe uma pasta com esse nome no destino. Escolha outra pasta." }
+    val dest = parent.createDirectory(source.name) ?: error("Não foi possível criar a pasta de destino.")
+    var verified = false
+    try {
+        check(dest.name == source.name) { "O provedor alterou o nome da pasta de destino." }
+        val directories = mutableMapOf("" to dest)
+        val buffer = ByteArray(256 * 1024)
+        for (entry in entries) {
+            currentCoroutineContext().ensureActive()
+            val local = File(source, entry.relative)
+            val name = local.name
+            val parentKey = entry.relative.substringBeforeLast('/', "")
+            val remoteParent = directories[parentKey] ?: error("Pasta pai ausente: $parentKey")
+            check(remoteParent.findFile(name) == null) { "Destino duplicado: ${entry.relative}" }
+            if (entry.directory) {
+                val child = remoteParent.createDirectory(name) ?: error("Falha ao criar ${entry.relative}")
+                check(child.name == name) { "Nome de pasta alterado: ${entry.relative}" }
+                directories[entry.relative] = child
+            } else {
+                val created = remoteParent.createFile("application/octet-stream", name)
+                    ?: error("Falha ao criar ${entry.relative}")
+                // Some providers add a MIME-based extension; retain exact game paths.
+                if (created.name != name) {
+                    check(created.renameTo(name) && created.name == name) { "Nome de arquivo alterado: ${entry.relative}" }
+                }
+                val inputHash = MessageDigest.getInstance("SHA-256")
+                val outputHash = MessageDigest.getInstance("SHA-256")
+                var written = 0L
+                (resolver.openOutputStream(created.uri, "wt") ?: error("Não foi possível abrir ${entry.relative}")).use { out ->
+                    local.inputStream().use { input ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            inputHash.update(buffer, 0, n)
+                            written += n
+                        }
+                    }
+                    out.flush()
+                }
+                var read = 0L
+                (resolver.openInputStream(created.uri) ?: error("Não foi possível verificar ${entry.relative}")).use { input ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        outputHash.update(buffer, 0, n)
+                        read += n
+                    }
+                }
+                check(written == entry.size && read == written &&
+                    MessageDigest.isEqual(inputHash.digest(), outputHash.digest())) {
+                    "Falha de integridade: ${entry.relative}"
+                }
+            }
+        }
+        check(snapshotExtracted(source) == entries) { "A pasta original mudou durante a cópia." }
+        currentCoroutineContext().ensureActive()
+        verified = true
+    } finally {
+        if (!verified) {
+            // Remove only the freshly created destination, never any pre-existing folder.
+            runCatching { dest.delete() }
+        }
+    }
+    if (!move) return "Pasta extraída exportada e verificada: ${source.name}"
+    requireManagedExtracted(source, output)
+    currentCoroutineContext().ensureActive()
+    // Rename to an isolated cleanup path first. The verified external copy
+    // is retained even if removal fails.
+    val cleanup = File(output, ".moved-" + java.util.UUID.randomUUID().toString())
+    if (!source.renameTo(cleanup)) return "Pasta exportada e verificada, mas o original não pôde ser movido."
+    if (!cleanup.deleteRecursively()) return "Pasta movida e verificada; limpeza interna incompleta: ${cleanup.name}"
+    return "Pasta extraída movida e verificada. Backup NUS preservado."
 }
