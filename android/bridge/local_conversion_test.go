@@ -13,6 +13,8 @@ func TestConvertLocalExtractedBackupToWUA(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(source, dir), 0755); err != nil { t.Fatal(err) }
 	}
 	if err := os.WriteFile(filepath.Join(source, "meta", "meta.xml"), []byte("<menu><title_id>0005000012345678</title_id><title_version>1</title_version></menu>"), 0644); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(filepath.Join(source, "code", "app.xml"), []byte("<app><title_id>0005000012345678</title_id><title_version>0001</title_version></app>"), 0644); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(filepath.Join(source, "code", "cos.xml"), []byte("<app><argstr>demo.rpx</argstr></app>"), 0644); err != nil { t.Fatal(err) }
 	if err := os.WriteFile(filepath.Join(source, "content", "sample"), []byte("sample"), 0644); err != nil { t.Fatal(err) }
 	out := filepath.Join(root, "exports")
 	path, err := NewEngine().ConvertLocalTitle(source, out, "wua")

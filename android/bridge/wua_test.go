@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -17,9 +18,11 @@ func TestExportWUARoundTrip(t *testing.T) {
 	}
 	files := map[string][]byte{
 		"code/demo.rpx": []byte("synthetic executable fixture"),
+		"code/app.xml": []byte("<app><title_id>0005000012345678</title_id><title_version>002A</title_version></app>"),
+		"code/cos.xml": []byte("<app><argstr>demo.rpx</argstr></app>"),
 		"content/demo.bin": bytes.Repeat([]byte("test"), 70000),
 		"content/empty": {},
-		"meta/meta.xml": []byte("<menu><title_id>0005000012345678</title_id><title_version>42</title_version></menu>"),
+		"meta/meta.xml": []byte("<menu><title_id>0005000012345678</title_id><title_version>0</title_version></menu>"),
 	}
 	for name, data := range files {
 		if err := os.WriteFile(filepath.Join(src, name), data, 0644); err != nil { t.Fatal(err) }
@@ -40,6 +43,16 @@ func TestExportWUARoundTrip(t *testing.T) {
 		}
 		if actual, err := os.ReadFile(filepath.Join(src,name)); err != nil || !bytes.Equal(actual, expected) { t.Fatal("source changed") }
 	}
+	if tool := os.Getenv("WIIU_WUA_CPP_TOOL"); tool != "" {
+		extracted := filepath.Join(root,"cpp-extracted")
+		cmd := exec.Command(tool, dst, extracted)
+		if output, err := cmd.CombinedOutput(); err != nil { t.Fatalf("C++ ZArchive extraction failed: %v\n%s",err,output) }
+		for name, expected := range files {
+			actual, err := os.ReadFile(filepath.Join(extracted, "0005000012345678_v42", name))
+			if err != nil || !bytes.Equal(actual, expected) { t.Fatalf("C++ reader mismatch for %s: %v",name,err) }
+		}
+		t.Log("Pinned Fractal C++ ZArchive reader successfully extracted every fixture file")
+	}
 	if err := exportWUA(src,dst); err == nil { t.Fatal("must reject overwrite") }
 }
 
@@ -49,4 +62,31 @@ func TestExportWUARejectsNUS(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src,"title.tmd"), []byte("fixture"),0644); err != nil { t.Fatal(err) }
 	if err := exportWUA(src,dst); err == nil { t.Fatal("accepted NUS input") }
 	if _,err := os.Stat(dst); !os.IsNotExist(err) { t.Fatal("published failed archive") }
+}
+
+func TestWUARejectsMissingOrMalformedMetadata(t *testing.T) {
+	for _, scenario := range []string{"missing app", "bad version", "wrong cos root", "wrong title id"} {
+		t.Run(scenario,func(t *testing.T){
+			root := t.TempDir()
+			src := filepath.Join(root,"source")
+			for _, dir := range []string{"code","content","meta"} {
+				if err := os.MkdirAll(filepath.Join(src,dir),0755);err!=nil{t.Fatal(err)}
+			}
+			files := map[string]string{
+				"code/app.xml":"<app><title_id>0005000012345678</title_id><title_version>000A</title_version></app>",
+				"code/cos.xml":"<app><argstr>demo.rpx</argstr></app>",
+				"meta/meta.xml":"<menu><title_id>0005000012345678</title_id></menu>",
+			}
+			switch scenario {
+			case "missing app": delete(files,"code/app.xml")
+			case "bad version": files["code/app.xml"]="<app><title_id>0005000012345678</title_id><title_version>nothex</title_version></app>"
+			case "wrong cos root": files["code/cos.xml"]="<invalid/>"
+			case "wrong title id": files["meta/meta.xml"]="<menu><title_id>0005000012349999</title_id></menu>"
+			}
+			for name,data := range files { if err:=os.WriteFile(filepath.Join(src,name),[]byte(data),0644);err!=nil{t.Fatal(err)} }
+			dst:=filepath.Join(root,"bad.wua")
+			if err:=exportWUA(src,dst);err==nil{t.Fatal("accepted invalid title metadata")}
+			if _,err:=os.Stat(dst);!os.IsNotExist(err){t.Fatal("published failed archive")}
+		})
+	}
 }

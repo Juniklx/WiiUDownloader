@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -55,23 +56,8 @@ func exportWUA(sourceDirectory, outputFile string) error {
 			return fmt.Errorf("source is missing a real %s directory", name)
 		}
 	}
-	metaPath := filepath.Join(src, "meta", "meta.xml")
-	info, err := os.Lstat(metaPath)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 4<<20 {
-		return fmt.Errorf("invalid meta/meta.xml")
-	}
-	metadata, err := os.ReadFile(metaPath)
+	root, err := readWUATitleFolder(src)
 	if err != nil { return err }
-	var meta struct {
-		TitleID string `xml:"title_id"`
-		Version string `xml:"title_version"`
-	}
-	if err := xml.Unmarshal(metadata, &meta); err != nil { return fmt.Errorf("parse meta.xml: %w", err) }
-	id := strings.TrimSpace(meta.TitleID)
-	if !wuaTitleID.MatchString(id) { return fmt.Errorf("invalid title ID in meta.xml") }
-	version, err := strconv.ParseUint(strings.TrimSpace(meta.Version), 10, 16)
-	if err != nil { return fmt.Errorf("invalid decimal title version in meta.xml: %w", err) }
-	root := fmt.Sprintf("%s_v%d", strings.ToLower(id), version)
 
 	tmp, err := os.CreateTemp(parent, ".wua-partial-*")
 	if err != nil { return err }
@@ -122,6 +108,27 @@ func exportWUA(sourceDirectory, outputFile string) error {
 	reader, err := zarchive.OpenFromFile(tmpPath)
 	if err != nil { return fmt.Errorf("open generated archive: %w", err) }
 	verifyErr := reader.VerifyIntegrity()
+	if verifyErr == nil {
+		for _, name := range []string{"code/app.xml", "code/cos.xml", "meta/meta.xml"} {
+			handle := reader.LookUp(root+"/"+name, true, false)
+			if handle == zarchive.InvalidNode || reader.GetFileSize(handle) == 0 {
+				verifyErr = fmt.Errorf("archive missing required metadata: %s", name)
+				break
+			}
+			expected, readErr := os.ReadFile(filepath.Join(src, filepath.FromSlash(name)))
+			if readErr != nil { verifyErr = readErr; break }
+			if reader.GetFileSize(handle) != uint64(len(expected)) {
+				verifyErr = fmt.Errorf("archive metadata size mismatch: %s", name)
+				break
+			}
+			actual := make([]byte, len(expected))
+			n, readErr := reader.ReadFromFile(handle, 0, uint64(len(actual)), actual)
+			if readErr != nil || n != uint64(len(actual)) || !bytes.Equal(actual, expected) {
+				verifyErr = fmt.Errorf("archive metadata readback mismatch: %s", name)
+				break
+			}
+		}
+	}
 	closeErr := reader.Close()
 	if verifyErr != nil { return fmt.Errorf("archive integrity: %w", verifyErr) }
 	if closeErr != nil { return closeErr }
@@ -142,4 +149,50 @@ func (s *archiveSink) Write(data []byte) (int, error) {
 	if err == nil && n != len(data) { err = io.ErrShortWrite }
 	s.err = err
 	return n, err
+}
+
+
+// Match Fractal/Cemu TitleInfo::ParseAppXml: title_id and title_version
+// come from code/app.xml and use hexadecimal notation. The archive folder
+// itself uses a sixteen-digit hexadecimal ID and a decimal version.
+func readWUATitleFolder(src string) (string, error) {
+	var app struct {
+		XMLName xml.Name `xml:"app"`
+		TitleID string `xml:"title_id"`
+		Version string `xml:"title_version"`
+	}
+	if err := readWUAXML(src, "code/app.xml", &app); err != nil { return "", err }
+	id := strings.TrimSpace(app.TitleID)
+	if !wuaTitleID.MatchString(id) { return "", fmt.Errorf("invalid title ID in code/app.xml") }
+	v := strings.TrimSpace(app.Version)
+	if v == "" || len(v) > 4 || !regexp.MustCompile("^[0-9a-fA-F]+$").MatchString(v) {
+		return "", fmt.Errorf("invalid hexadecimal title version in code/app.xml: %q", v)
+	}
+	version, err := strconv.ParseUint(v, 16, 16)
+	if err != nil { return "", fmt.Errorf("invalid title version: %w", err) }
+	var cos struct { XMLName xml.Name `xml:"app"` }
+	if err := readWUAXML(src, "code/cos.xml", &cos); err != nil { return "", err }
+	var meta struct {
+		XMLName xml.Name `xml:"menu"`
+		TitleID string `xml:"title_id"`
+	}
+	if err := readWUAXML(src, "meta/meta.xml", &meta); err != nil { return "", err }
+	if metaID := strings.TrimSpace(meta.TitleID); metaID != "" && !strings.EqualFold(metaID, id) {
+		return "", fmt.Errorf("title ID mismatch between code/app.xml and meta/meta.xml")
+	}
+	return fmt.Sprintf("%s_v%d", strings.ToLower(id), version), nil
+}
+
+func readWUAXML(src, name string, target any) error {
+	path := filepath.Join(src, filepath.FromSlash(name))
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 4<<20 {
+		return fmt.Errorf("missing or invalid %s", name)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil { return err }
+	if err := xml.Unmarshal(data, target); err != nil {
+		return fmt.Errorf("parse %s: %w", name, err)
+	}
+	return nil
 }

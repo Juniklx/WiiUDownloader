@@ -403,10 +403,23 @@ jobs:
         working-directory: android/bridge
         run: go mod tidy
 
+      - name: Build Fractal's pinned native ZArchive reader
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y libzstd-dev cmake
+          git clone https://github.com/Exzap/ZArchive.git /tmp/native-zarchive
+          git -C /tmp/native-zarchive checkout --detach 965b66c8d67b6b7e30fd63b3b75aa91a99ff303b
+          cmake -S /tmp/native-zarchive -B /tmp/native-zarchive/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/native-zarchive/build --parallel 2
+          test -x /tmp/native-zarchive/build/zarchive
+          echo "WIIU_WUA_CPP_TOOL=/tmp/native-zarchive/build/zarchive" >> "$GITHUB_ENV"
+
       - name: Test Android bridge
         working-directory: android/bridge
         run: |
-          go test ./...
+          go test -v ./...
           go vet ./...
 
       - name: Install and initialize gomobile
