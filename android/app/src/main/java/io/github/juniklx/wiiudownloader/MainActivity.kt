@@ -4,6 +4,10 @@ import android.os.Bundle
 import android.os.Environment
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -95,7 +99,15 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    CatalogScreen(
+                    var showConverter by remember { mutableStateOf(false) }
+                    if (showConverter) {
+                        LocalConversionScreen(
+                            downloadDirectory = downloadDirectory,
+                            queueJson = { core.queueJSON() },
+                            convert = { source, output, format -> core.convertLocalTitle(source, output, format) },
+                            onBack = { showConverter = false }
+                        )
+                    } else CatalogScreen(
                         version = core.version(),
                         catalogCount = core.catalogCount().toInt(),
                         catalogLoaded = core.catalogLoaded(),
@@ -109,7 +121,8 @@ class MainActivity : ComponentActivity() {
                         pauseDownloads = { core.pauseDownloads() },
                         resumeDownloads = { core.resumeDownloads() },
                         cancelDownloads = { core.cancelDownloads() },
-                        clearCompletedQueue = { core.clearCompletedQueue() }
+                        clearCompletedQueue = { core.clearCompletedQueue() },
+                        onOpenConverter = { showConverter = true }
                     )
                 }
             }
@@ -130,7 +143,8 @@ private fun CatalogScreen(
     pauseDownloads: () -> Unit,
     resumeDownloads: () -> Unit,
     cancelDownloads: () -> Unit,
-    clearCompletedQueue: () -> Unit
+    clearCompletedQueue: () -> Unit,
+    onOpenConverter: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(-1) }
@@ -177,7 +191,8 @@ private fun CatalogScreen(
             )
             Text("Ponte Go $version · Android ARM64", style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedButton(enabled = !queue.running, onClick = onOpenConverter, modifier = Modifier.fillMaxWidth()) { Text("Conversor de arquivos · WUA / extraído") }
+            Spacer(modifier = Modifier.height(8.dp))
 
             OutlinedTextField(
                 value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
@@ -426,4 +441,162 @@ private fun parseQueue(json: String): QueueSnapshot {
         bytesDownloaded = root.optLong("bytesDownloaded"),
         bytesTotal = root.optLong("bytesTotal")
     )
+}
+
+
+private data class LocalBackup(val path: String, val name: String, val extracted: Boolean)
+
+private fun findLocalBackups(root: File): List<LocalBackup> {
+    val folders = (root.listFiles()?.toList().orEmpty() +
+        File(root, "Exportados").listFiles()?.toList().orEmpty())
+    return folders.filter { it.isDirectory && !it.name.startsWith(".") }.mapNotNull { dir ->
+        val extracted = File(dir, "code").isDirectory && File(dir, "content").isDirectory &&
+            File(dir, "meta/meta.xml").isFile
+        val nus = File(dir, "title.tmd").isFile && File(dir, "title.tik").isFile
+        if (extracted || nus) LocalBackup(dir.absolutePath, dir.name, extracted) else null
+    }.distinctBy { it.path }.sortedBy { it.name.lowercase() }
+}
+
+@Composable
+private fun LocalConversionScreen(
+    downloadDirectory: String,
+    queueJson: () -> String,
+    convert: (String, String, String) -> String,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val outputDirectory = remember(downloadDirectory) { File(downloadDirectory, "Exportados") }
+    var backups by remember { mutableStateOf(emptyList<LocalBackup>()) }
+    var selected by remember { mutableStateOf<LocalBackup?>(null) }
+    var format by remember { mutableStateOf("wua") }
+    var busy by remember { mutableStateOf(false) }
+    var copying by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var resultPath by remember { mutableStateOf<String?>(null) }
+    var archives by remember { mutableStateOf(emptyList<File>()) }
+    var pendingExport by remember { mutableStateOf<File?>(null) }
+
+    suspend fun refresh() {
+        val found = withContext(Dispatchers.IO) { findLocalBackups(File(downloadDirectory)) }
+        backups = found
+        selected = found.firstOrNull { it.path == selected?.path } ?: found.firstOrNull()
+        if (selected?.extracted == true) format = "wua"
+        archives = withContext(Dispatchers.IO) {
+            outputDirectory.listFiles()?.filter { it.isFile && it.extension.equals("wua", true) }
+                ?.sortedBy { it.name.lowercase() }.orEmpty()
+        }
+    }
+
+    val saveArchive = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val source = pendingExport
+        pendingExport = null
+        if (uri != null && source != null) {
+            copying = true
+            scope.launch {
+                message = try {
+                    withContext(Dispatchers.IO) {
+                        val stream = context.contentResolver.openOutputStream(uri, "w")
+                            ?: error("Não foi possível abrir o destino.")
+                        stream.use { output -> source.inputStream().use { input -> input.copyTo(output) } }
+                    }
+                    "Cópia WUA salva no destino escolhido."
+                } catch (error: Exception) {
+                    "Falha ao salvar a cópia: ${error.message ?: "erro desconhecido"}"
+                } finally {
+                    copying = false
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { refresh() }
+    BackHandler(enabled = true) { if (!busy && !copying) onBack() }
+
+    Scaffold { padding ->
+        Column(modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Conversor local", style = MaterialTheme.typography.headlineSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(enabled = !busy && !copying, onClick = onBack) { Text("Voltar") }
+                OutlinedButton(enabled = !busy && !copying, onClick = { scope.launch { refresh() } }) { Text("Atualizar") }
+            }
+            Text("Escolha um backup Wii U disponível no armazenamento do aplicativo.",
+                style = MaterialTheme.typography.bodySmall)
+            Text("Os arquivos originais são preservados. WUA a partir de NUS requer espaço temporário para extração e compactação.",
+                style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = format == "wua", onClick = { format = "wua" },
+                    enabled = !busy && !copying, label = { Text("WUA") })
+                FilterChip(selected = format == "extracted", onClick = { format = "extracted" },
+                    enabled = !busy && !copying && selected?.extracted != true,
+                    label = { Text("Extraído (RPX)") })
+            }
+            Button(enabled = selected != null && !busy && !copying, onClick = {
+                val source = selected ?: return@Button
+                val chosenFormat = format
+                busy = true
+                message = null
+                resultPath = null
+                scope.launch {
+                    try {
+                        val path = withContext(Dispatchers.IO) {
+                            if (parseQueue(queueJson()).running) error("Aguarde o término da transferência.")
+                            convert(source.path, outputDirectory.absolutePath, chosenFormat)
+                        }
+                        resultPath = path
+                        message = "Conversão concluída: ${File(path).name}"
+                        refresh()
+                    } catch (error: Exception) {
+                        message = "Falha na conversão: ${error.message ?: "erro desconhecido"}"
+                    } finally {
+                        busy = false
+                    }
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text("Converter arquivo local") }
+
+            if (busy || copying) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(if (busy) "Processando e verificando os arquivos…" else "Salvando cópia…",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (message != null) Text(message.orEmpty(), style = MaterialTheme.typography.bodySmall)
+            if (resultPath != null) Text(resultPath.orEmpty(), style = MaterialTheme.typography.labelSmall)
+            LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                item { Text("Backups locais", style = MaterialTheme.typography.titleMedium) }
+                if (backups.isEmpty()) item { Text("Nenhuma pasta NUS ou extraída encontrada.") }
+                items(backups, key = { it.path }) { backup ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Row(modifier = Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Checkbox(checked = selected?.path == backup.path, enabled = !busy && !copying,
+                                onCheckedChange = { checked ->
+                                    if (checked) {
+                                        selected = backup
+                                        if (backup.extracted) format = "wua"
+                                    } else selected = null
+                                })
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(backup.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(if (backup.extracted) "Extraído" else "NUS", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+                item { Text("Arquivos WUA gerados", style = MaterialTheme.typography.titleMedium) }
+                if (archives.isEmpty()) item { Text("Nenhum WUA exportado.") }
+                items(archives, key = { it.absolutePath }) { archive ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(8.dp)) {
+                            Text(archive.name, style = MaterialTheme.typography.bodyMedium)
+                            Text(formatBytes(archive.length()), style = MaterialTheme.typography.labelSmall)
+                            OutlinedButton(enabled = !busy && !copying, onClick = {
+                                pendingExport = archive
+                                saveArchive.launch(archive.name)
+                            }) { Text("Salvar cópia em outra pasta") }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
