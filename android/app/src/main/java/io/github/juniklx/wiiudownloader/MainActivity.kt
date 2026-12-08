@@ -1,6 +1,9 @@
 package io.github.juniklx.wiiudownloader
 
 import android.os.Bundle
+import android.content.Context
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
 import android.os.Environment
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -488,6 +491,27 @@ private fun LocalConversionScreen(
         }
     }
 
+    val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            copying = true
+            message = null
+            scope.launch {
+                try {
+                    val imported = withContext(Dispatchers.IO) {
+                        if (parseQueue(queueJson()).running) error("Aguarde o término da transferência.")
+                        importLocalBackup(context, uri, File(downloadDirectory))
+                    }
+                    refresh()
+                    selected = backups.firstOrNull { it.path == imported.absolutePath }
+                    if (selected?.extracted == true) format = "wua"
+                    message = "Backup importado: ${imported.name}"
+                } catch (error: Exception) {
+                    message = "Falha na importação: ${error.message ?: "erro desconhecido"}"
+                } finally { copying = false }
+            }
+        }
+    }
+
     val saveArchive = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val source = pendingExport
         pendingExport = null
@@ -521,7 +545,8 @@ private fun LocalConversionScreen(
                 OutlinedButton(enabled = !busy && !copying, onClick = onBack) { Text("Voltar") }
                 OutlinedButton(enabled = !busy && !copying, onClick = { scope.launch { refresh() } }) { Text("Atualizar") }
             }
-            Text("Escolha um backup Wii U disponível no armazenamento do aplicativo.",
+            OutlinedButton(enabled = !busy && !copying, onClick = { importBackup.launch(null) }, modifier = Modifier.fillMaxWidth()) { Text("Importar pasta de jogo") }
+            Text("Escolha um backup Wii U disponível no armazenamento do aplicativo ou importe uma pasta externa.",
                 style = MaterialTheme.typography.bodySmall)
             Text("Os arquivos originais são preservados. WUA a partir de NUS requer espaço temporário para extração e compactação.",
                 style = MaterialTheme.typography.bodySmall)
@@ -557,7 +582,7 @@ private fun LocalConversionScreen(
 
             if (busy || copying) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Text(if (busy) "Processando e verificando os arquivos…" else "Salvando cópia…",
+                Text(if (busy) "Processando e verificando os arquivos…" else "Copiando arquivos…",
                     style = MaterialTheme.typography.bodySmall)
             }
             if (message != null) Text(message.orEmpty(), style = MaterialTheme.typography.bodySmall)
@@ -598,5 +623,65 @@ private fun LocalConversionScreen(
                 }
             }
         }
+    }
+}
+
+
+// Import through Android's Storage Access Framework; no broad storage permission.
+// Copy into a fresh directory first, then publish only after all files are copied.
+private fun importLocalBackup(context: Context, uri: Uri, root: File): File {
+    val source = DocumentFile.fromTreeUri(context, uri) ?: error("Pasta indisponível.")
+    check(source.isDirectory) { "Selecione a pasta do jogo." }
+    fun validName(name: String?): String {
+        check(!name.isNullOrBlank() && name != "." && name != ".." &&
+            !name.contains('/') && !name.contains('\\') && !name.contains('\u0000')) {
+            "Nome de arquivo inválido."
+        }
+        return name
+    }
+    val children = source.listFiles()
+    val nus = children.any { it.name == "title.tmd" && it.isFile } &&
+        children.any { it.name == "title.tik" && it.isFile }
+    val extracted = listOf("code", "content", "meta").all { name ->
+        children.any { it.name == name && it.isDirectory }
+    } && children.firstOrNull { it.name == "meta" && it.isDirectory }
+        ?.findFile("meta.xml")?.isFile == true
+    check(nus || extracted) { "Selecione a própria pasta do jogo, com title.tmd/title.tik ou code/content/meta." }
+    check(root.isDirectory || root.mkdirs()) { "Não foi possível criar o armazenamento interno." }
+    val name = validName(source.name)
+    val destination = File(root, name)
+    check(!destination.exists()) { "Já existe uma pasta com esse nome. O backup não foi sobrescrito." }
+    val stage = java.nio.file.Files.createTempDirectory(root.toPath(), ".import-").toFile()
+    fun copyChildren(parent: DocumentFile, target: File, depth: Int) {
+        check(depth <= 64) { "Estrutura de pastas profunda demais." }
+        val names = HashSet<String>()
+        for (child in parent.listFiles()) {
+            val childName = validName(child.name)
+            check(names.add(childName)) { "Nome de arquivo duplicado: $childName" }
+            val out = File(target, childName)
+            check(!out.exists()) { "Destino já existe: $childName" }
+            when {
+                child.isDirectory -> {
+                    check(out.mkdir()) { "Não foi possível criar $childName." }
+                    copyChildren(child, out, depth + 1)
+                }
+                child.isFile -> {
+                    val expected = child.length()
+                    val count = (context.contentResolver.openInputStream(child.uri)
+                        ?: error("Não foi possível ler $childName.")).use { input ->
+                        out.outputStream().use { output -> input.copyTo(output, 256 * 1024) }
+                    }
+                    check(expected <= 0 || expected == count) { "Cópia incompleta: $childName" }
+                }
+                else -> error("Tipo de arquivo não suportado: $childName")
+            }
+        }
+    }
+    try {
+        copyChildren(source, stage, 0)
+        check(!destination.exists() && stage.renameTo(destination)) { "Não foi possível finalizar a importação." }
+        return destination
+    } finally {
+        if (stage.exists()) stage.deleteRecursively()
     }
 }

@@ -436,10 +436,48 @@ jobs:
       - name: Build Android debug APK
         run: gradle --no-daemon --stacktrace -p android :app:assembleDebug
 
+      - name: Apply permanent APK signature
+        id: signing
+        shell: bash
+        env:
+          SIGNING_BUNDLE: ${{ secrets.ANDROID_SIGNING_BUNDLE }}
+        run: |
+          set -euo pipefail
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [[ -z "${SIGNING_BUNDLE:-}" ]]; then
+            echo "::warning::Permanent signing secret not configured. This is a CI test APK only; do not install over an existing app."
+            echo "artifact_name=wiiudownloader-android-arm64-test-ephemeral" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          umask 077
+          SIGN_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SIGN_DIR"' EXIT
+          export SIGN_DIR
+          python3 - <<'PY'
+          import os, json, base64, pathlib
+          bundle = json.loads(os.environ["SIGNING_BUNDLE"])
+          folder = pathlib.Path(os.environ["SIGN_DIR"])
+          password = bundle["password"]
+          if not isinstance(password, str) or not password.isalnum():
+              raise SystemExit("Invalid signing bundle password")
+          (folder / "key.p12").write_bytes(base64.b64decode(bundle["keystore"], validate=True))
+          (folder / "password").write_text(password)
+          PY
+          unset SIGNING_BUNDLE
+          export APK_SIGN_PASS="$(cat "$SIGN_DIR/password")"
+          echo "::add-mask::$APK_SIGN_PASS"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+            --ks "$SIGN_DIR/key.p12" --ks-type PKCS12 --ks-key-alias wiiudownloader \
+            --ks-pass env:APK_SIGN_PASS --key-pass env:APK_SIGN_PASS \
+            --out "$SIGN_DIR/signed.apk" "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$SIGN_DIR/signed.apk"
+          mv "$SIGN_DIR/signed.apk" "$APK"
+          echo "artifact_name=wiiudownloader-android-arm64-permanent" >> "$GITHUB_OUTPUT"
+
       - name: Upload Android outputs
         uses: actions/upload-artifact@v4
         with:
-          name: wiiudownloader-android-arm64-debug
+          name: ${{ steps.signing.outputs.artifact_name }}
           path: |
             android/app/libs/wiiudownloader.aar
             android/app/build/outputs/apk/debug/app-debug.apk
