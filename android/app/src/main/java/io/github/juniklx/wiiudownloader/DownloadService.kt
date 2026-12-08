@@ -164,7 +164,7 @@ class DownloadService : Service() {
                 worker = scope.launch {
                     var failure: String? = null
                     try {
-                        withContext(Dispatchers.IO) { core.startDownloadsWithConnections(expected, connections) }
+                        withContext(Dispatchers.IO) { core.startDownloadsWithConnections(expected, connections.toLong()) }
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
