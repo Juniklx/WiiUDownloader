@@ -166,7 +166,7 @@ func downloadFileWithOptions(ctx context.Context, progressReporter ProgressRepor
 	basePath := filepath.Base(dstPath)
 
 	if _, err := os.Stat(dstPath); err == nil {
-		if err := validateExistingDownload(dstPath, opts); err == nil {
+		if err := timedValidation(progressReporter, func() error { return validateExistingDownload(dstPath, opts) }); err == nil {
 			if progressReporter != nil {
 				progressReporter.SetTotalDownloadedForFile(basePath, opts.ExpectedSize)
 				progressReporter.MarkFileAsDone(basePath)
@@ -381,8 +381,8 @@ func downloadFileWithOptions(ctx context.Context, progressReporter ProgressRepor
 			underlyingWriter = stateWriter
 		}
 
-		writerProgress := newWriterProgress(underlyingWriter, progressReporter, basePath)
-		watchdog := &watchdogReader{Reader: resp.Body, timer: timer}
+		writerProgress := newWriterProgress(measuredWriter(underlyingWriter, progressReporter), progressReporter, basePath)
+		watchdog := &watchdogReader{Reader: measuredReader(resp.Body, progressReporter), timer: timer}
 
 		_, err = io.Copy(writerProgress, watchdog)
 		timer.Stop()
@@ -439,7 +439,7 @@ func downloadFileWithOptions(ctx context.Context, progressReporter ProgressRepor
 			return err
 		}
 		if opts.Validate != nil {
-			if err := opts.Validate(partPath); err != nil {
+			if err := timedValidation(progressReporter, func() error { return opts.Validate(partPath) }); err != nil {
 				cancel()
 				if cleanupErr := cleanupPartialDownload(dstPath); cleanupErr != nil {
 					return cleanupErr
@@ -614,6 +614,9 @@ func DownloadTitleContents(titleID, outputDirectory string, version int, content
 	g.SetLimit(concurrency)
 	// All content requests share this budget, including sequential .h3 files.
 	slots := make(chan struct{}, concurrency)
+	// Bound the memory used by the older sequential resume buffers in experimental high-concurrency modes.
+	var largeSequentialSlots chan struct{}
+	if concurrency > 32 { largeSequentialSlots = make(chan struct{}, 16) }
 	segmented := false
 	if policy, ok := progressReporter.(interface{ SegmentedDownloads() bool }); ok {
 		segmented = policy.SegmentedDownloads()
@@ -660,6 +663,7 @@ func DownloadTitleContents(titleID, outputDirectory string, version int, content
 			filePath := filepath.Join(outputDir, fmt.Sprintf("%08X.app", content.ID))
 			if err := downloadContentWithRanges(ctx, slots, segmented, progressReporter, client, fmt.Sprintf("%s/%08X", baseURL, content.ID), filePath, downloadOptions{
 				ExpectedSize: expectedContentDownloadSize(content),
+				LargeSequentialSlots: largeSequentialSlots,
 				DoRetries:    true,
 				AllowResume:  true,
 				UserAgent:    "WiiUDownloader",
@@ -704,9 +708,15 @@ func DownloadTitleContents(titleID, outputDirectory string, version int, content
 // Bound the worker count so a reporter cannot create unbounded concurrency.
 func downloadConcurrency(reporter ProgressReporter) int {
 	if policy, ok := reporter.(interface{ DownloadConcurrency() int }); ok {
-		if n := policy.DownloadConcurrency(); n >= 4 && n <= 32 && n%4 == 0 {
+		if n := policy.DownloadConcurrency(); ValidDownloadConnections(n) {
 			return n
 		}
 	}
 	return maxConcurrentDownloads
+}
+
+
+// ValidDownloadConnections keeps the Android and core policies identical.
+func ValidDownloadConnections(n int) bool {
+	return n >= 4 && n <= 128 && n&(n-1) == 0
 }

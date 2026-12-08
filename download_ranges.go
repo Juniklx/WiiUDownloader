@@ -34,8 +34,13 @@ func takeSlot(ctx context.Context, slots chan struct{}) error {
 }
 
 func downloadWithSlot(ctx context.Context, slots chan struct{}, p ProgressReporter, client *http.Client, url, dst string, opts downloadOptions) error {
+	if opts.LargeSequentialSlots != nil && opts.ExpectedSize >= rangeMinSize {
+		if err := takeSlot(ctx, opts.LargeSequentialSlots); err != nil { return err }
+		defer func(){ <-opts.LargeSequentialSlots }()
+	}
 	if err := takeSlot(ctx, slots); err != nil { return err }
 	defer func(){ <-slots }()
+	defer trackDownloadSlot(p)()
 	if err := ctx.Err(); err != nil { return err }
 	return downloadFileWithOptions(ctx, p, client, url, dst, opts)
 }
@@ -63,7 +68,8 @@ func downloadContentWithRanges(ctx context.Context, slots chan struct{}, enabled
 	for _, path := range []string{dst, partPathFor(dst), statePathFor(dst)} {
 		if _, err := os.Stat(path); err == nil { return normal() } else if !os.IsNotExist(err) { return err }
 	}
-	err := downloadRanges(ctx, slots, p, client, url, dst, opts, rangeChunkSize)
+	chunk := preferredRangeChunk(p, dst, url, opts.ExpectedSize)
+	err := downloadRanges(ctx, slots, p, client, url, dst, opts, chunk)
 	if errors.Is(err, errRangeUnsupported) || errors.Is(err, errRangeIntegrity) {
 		if ctx.Err() != nil || isCancelled(p) { return errCancel }
 		if err := cleanupRanges(dst); err != nil { return err }
@@ -173,6 +179,7 @@ func downloadRangeOnce(ctx context.Context, slots chan struct{}, p ProgressRepor
 	if !waitUntilResumed(p) { return "",0,errCancel }
 	if err:=takeSlot(ctx,slots);err!=nil { return "",0,err }
 	defer func(){ <-slots }()
+	defer trackDownloadSlot(p)()
 	attemptCtx,cancel:=context.WithCancel(ctx)
 	defer cancel()
 	timer:=time.AfterFunc(downloadTimeout,cancel)
@@ -198,8 +205,8 @@ func downloadRangeOnce(ctx context.Context, slots chan struct{}, p ProgressRepor
 		return "",0,errRangeUnsupported
 	}
 	hash:=sha256.New()
-	sink:=&rangeSink{ctx:attemptCtx,p:p,out:io.MultiWriter(io.NewOffsetWriter(file,start),hash),progress:progress}
-	reader:=&watchdogReader{Reader:resp.Body,timer:timer}
+	sink:=&rangeSink{ctx:attemptCtx,p:p,out:measuredWriter(io.MultiWriter(io.NewOffsetWriter(file,start),hash),p),progress:progress}
+	reader:=&watchdogReader{Reader:measuredReader(resp.Body,p),timer:timer}
 	n,err:=io.CopyBuffer(sink,io.LimitReader(reader,size),make([]byte,128*1024))
 	if err!=nil { return "",sink.written,err }
 	if n!=size { return "",sink.written,io.ErrUnexpectedEOF }
@@ -236,7 +243,7 @@ func downloadRanges(ctx context.Context, slots chan struct{}, p ProgressReporter
 	group,groupCtx:=errgroup.WithContext(ctx)
 	// Workers acquire global slots only while transferring. No worker holds
 	// a file-level slot while waiting for nested range slots.
-	for worker:=0;worker<min(cap(slots),len(missing));worker++ {
+	for worker:=0;worker<min(32,cap(slots),len(missing));worker++ {
 		group.Go(func() error {
 			for {
 				if err:=groupCtx.Err();err!=nil { return err }
@@ -249,7 +256,7 @@ func downloadRanges(ctx context.Context, slots chan struct{}, p ProgressReporter
 					if err==nil {
 						journalMu.Lock()
 						state.Completed[index]=sum
-						err=writeRangeState(rangeJournal(dst),state)
+						err=timedDownloadOperation(p, "journal", func() error { return writeRangeState(rangeJournal(dst),state) })
 						journalMu.Unlock()
 						if err!=nil { return err }
 						break
@@ -270,10 +277,31 @@ func downloadRanges(ctx context.Context, slots chan struct{}, p ProgressReporter
 	if err:=file.Sync();err!=nil { return err }
 	if err:=file.Close();err!=nil { return err }
 	if err:=finalFileSizeMatches(rangePart(dst),opts.ExpectedSize);err!=nil { return err }
-	if err:=opts.Validate(rangePart(dst));err!=nil { return fmt.Errorf("%w: %v",errRangeIntegrity,err) }
+	if err:=timedValidation(p,func() error { return opts.Validate(rangePart(dst)) });err!=nil { return fmt.Errorf("%w: %v",errRangeIntegrity,err) }
 	if ctx.Err()!=nil || isCancelled(p) { return errCancel }
 	if _,err:=os.Stat(dst);err==nil { return fmt.Errorf("destination already exists") } else if !os.IsNotExist(err) { return err }
 	if err:=os.Rename(rangePart(dst),dst);err!=nil { return err }
 	if p!=nil { p.MarkFileAsDone(progress.name) }
 	return cleanupRanges(dst)
+}
+
+
+func ValidRangeChunkMiB(n int) bool {
+	return n >= 4 && n <= 64 && n&(n-1) == 0
+}
+
+func preferredRangeChunk(p ProgressReporter, dst,url string,total int64) int64 {
+	// Existing valid journals retain their original chunk size. Otherwise a
+	// settings change could discard verified bytes from an interrupted run.
+	if data,err:=os.ReadFile(rangeJournal(dst));err==nil {
+		var saved rangeState
+		if json.Unmarshal(data,&saved)==nil && saved.URL==url && saved.Size==total &&
+			saved.Chunk%(1<<20)==0 && ValidRangeChunkMiB(int(saved.Chunk>>20)) {
+			if info,err:=os.Stat(rangePart(dst));err==nil && info.Size()==total { return saved.Chunk }
+		}
+	}
+	if policy,ok:=p.(interface{ RangeChunkMiB() int });ok {
+		if n:=policy.RangeChunkMiB();ValidRangeChunkMiB(n) { return int64(n)<<20 }
+	}
+	return rangeChunkSize
 }

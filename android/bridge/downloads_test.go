@@ -105,16 +105,35 @@ func TestTransferSpeedIgnoresExistingFilesAndPause(t *testing.T) {
 func TestAndroidConnectionPolicy(t *testing.T) {
 	p := newAndroidProgress()
 	if p.DownloadConcurrency() != 4 { t.Fatal("default must be 4") }
-	for n := 4; n <= 32; n += 4 {
+	for _, n := range []int{4,8,16,32,64,128} {
 		p.connections = n
 		if p.DownloadConcurrency() != n { t.Fatalf("expected %d", n) }
 		if err := NewEngine().StartDownloadsWithConnections("", n); err == nil || err.Error() != "download directory is empty" {
 			t.Fatalf("valid connection count %d rejected: %v", n, err)
 		}
 	}
-	for _, n := range []int{-4, 0, 1, 5, 31, 33, 36, 1000} {
-		if err := NewEngine().StartDownloadsWithConnections("", n); err == nil || err.Error() != "connections must be a multiple of 4 between 4 and 32" {
+	for _, n := range []int{-4, 0, 1, 5, 12, 31, 33, 36, 129, 1000} {
+		if err := NewEngine().StartDownloadsWithConnections("", n); err == nil || err.Error() != "connections must be 4, 8, 16, 32, 64 or 128" {
 			t.Fatalf("invalid connection count %d: %v", n, err)
 		}
 	}
+}
+
+
+func TestTuningAndDiagnostics(t *testing.T) {
+	for _, n:=range []int{4,8,16,32,64} {
+		if err:=NewEngine().StartDownloadsWithTuning("",128,true,n);err==nil || err.Error()!="download directory is empty" { t.Fatalf("valid chunk %d rejected: %v",n,err) }
+	}
+	for _, n:=range []int{0,3,12,128} {
+		if err:=NewEngine().StartDownloadsWithTuning("",128,true,n);err==nil || err.Error()!="chunk size must be 4, 8, 16, 32 or 64 MiB" { t.Fatalf("invalid chunk %d accepted: %v",n,err) }
+	}
+	p:=newAndroidProgress()
+	p.RecordDownloadIO("network",100,time.Second)
+	p.RecordDownloadIO("write",90,time.Millisecond)
+	p.RecordDownloadIO("verify",0,2*time.Second)
+	p.DownloadSlotDelta(1)
+	if p.networkSpeed.written!=100 || p.writeSpeed.written!=90 || p.verifyTime!=2*time.Second || p.occupiedSlots!=1 { t.Fatal("diagnostic counters mismatch") }
+	p.DownloadSlotDelta(-1)
+	p.ResetTotals()
+	if p.networkSpeed.written!=0 || p.occupiedSlots!=0 || p.verifyTime!=0 { t.Fatal("diagnostics not reset") }
 }

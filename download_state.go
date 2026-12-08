@@ -31,6 +31,7 @@ var resumeJournalHeader = []byte(resumeJournalMagic + "\n")
 var errInvalidDownloadState = errors.New("invalid download state")
 
 type downloadOptions struct {
+	LargeSequentialSlots chan struct{}
 	ExpectedSize int64
 	DoRetries    bool
 	AllowResume  bool

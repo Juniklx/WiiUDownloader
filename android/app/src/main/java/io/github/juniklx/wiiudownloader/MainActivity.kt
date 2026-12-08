@@ -99,6 +99,15 @@ private data class QueueSnapshot(
     val bytesPerSecond: Long = 0,
     val connections: Int = 4,
     val segmented: Boolean = false,
+    val chunkMiB: Int = 16,
+    val occupiedSlots: Int = 0,
+    val networkBps: Long = 0,
+    val writeBps: Long = 0,
+    val peakBps: Long = 0,
+    val readSeconds: Double = 0.0,
+    val writeSeconds: Double = 0.0,
+    val verifySeconds: Double = 0.0,
+    val journalSeconds: Double = 0.0,
     val serviceError: String = ""
 )
 
@@ -132,8 +141,8 @@ class MainActivity : ComponentActivity() {
                         },
                         addToQueue = { idsJson -> core.addToQueue(idsJson) },
                         queueJson = { core.queueJSON() },
-                        startDownloads = { path, connections, segmented ->
-                            DownloadRuntime.start(this@MainActivity, path, connections, segmented)
+                        startDownloads = { path, connections, segmented, chunkMiB ->
+                            DownloadRuntime.start(this@MainActivity, path, connections, segmented, chunkMiB)
                             if (Build.VERSION.SDK_INT >= 33 &&
                                 checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
                                 !getPreferences(Context.MODE_PRIVATE).getBoolean("download_notifications_asked", false)) {
@@ -162,7 +171,7 @@ private fun CatalogScreen(
     search: (String, Int, Int) -> String,
     addToQueue: (String) -> Unit,
     queueJson: () -> String,
-    startDownloads: (String, Int, Boolean) -> Unit,
+    startDownloads: (String, Int, Boolean, Int) -> Unit,
     pauseDownloads: () -> Unit,
     resumeDownloads: () -> Unit,
     cancelDownloads: () -> Unit,
@@ -179,6 +188,7 @@ private fun CatalogScreen(
     val preferences = LocalContext.current.getSharedPreferences("download_settings", Context.MODE_PRIVATE)
     var connections by remember { mutableStateOf(normalizeDownloadConnections(preferences.getInt("connections", 4))) }
     var segmented by remember { mutableStateOf(preferences.getBoolean("segmented", true)) }
+    var chunkMiB by remember { mutableStateOf(normalizeRangeChunk(preferences.getInt("chunk_mib", 16))) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(query, selectedCategory, selectedRegion, catalogLoaded) {
@@ -275,7 +285,7 @@ private fun CatalogScreen(
                     onClick = {
                         scope.launch {
                             transferMessage = try {
-                                startDownloads(downloadDirectory, connections, segmented)
+                                startDownloads(downloadDirectory, connections, segmented, chunkMiB)
                                 null
                             } catch (error: Exception) {
                                 error.message ?: "Falha ao iniciar as transferências."
@@ -287,12 +297,12 @@ private fun CatalogScreen(
             }
 
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (count in 4..32 step 4) {
+                for (count in downloadConnectionOptions) {
                     FilterChip(selected = (if (queue.running) queue.connections else connections) == count,
                         enabled = !queue.running, onClick = {
                             connections = count
                             preferences.edit().putInt("connections", count).apply()
-                        }, label = { Text(if (count == 4) "4 · padrão" else "$count conexões") })
+                        }, label = { Text(if (count >= 64) "$count · exp." else "$count conexões") })
                 }
             }
             FilterChip(selected = if (queue.running) queue.segmented else segmented,
@@ -300,6 +310,17 @@ private fun CatalogScreen(
                     segmented = !segmented
                     preferences.edit().putBoolean("segmented", segmented).apply()
                 }, label = { Text("Download segmentado (HTTP Range)") })
+            if (segmented || (queue.running && queue.segmented)) {
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (size in rangeChunkOptions) {
+                        FilterChip(selected = (if (queue.running) queue.chunkMiB else chunkMiB) == size,
+                            enabled = !queue.running, onClick = {
+                                chunkMiB = size
+                                preferences.edit().putInt("chunk_mib", size).apply()
+                            }, label = { Text("$size MiB") })
+                    }
+                }
+            }
             QueuePanel(
                 queue = queue,
                 message = transferMessage,
@@ -348,6 +369,7 @@ private fun QueuePanel(
     onCancel: () -> Unit,
     onClear: () -> Unit
 ) {
+    var showDiagnostics by remember { mutableStateOf(false) }
     Card(modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -359,7 +381,13 @@ private fun QueuePanel(
                 val fraction = if (queue.bytesTotal > 0)
                     (queue.bytesDownloaded.toFloat() / queue.bytesTotal.toFloat()).coerceIn(0f, 1f) else 0f
                 LinearProgressIndicator(progress = fraction, modifier = Modifier.fillMaxWidth())
-                if (queue.running) Text(formatDownloadSpeed(queue.bytesPerSecond) + " · até " + queue.connections + " conexões", style = MaterialTheme.typography.bodyMedium)
+                if (queue.running) Text(formatDownloadSpeed(queue.bytesPerSecond) + " · " + queue.occupiedSlots + "/" + queue.connections + " slots", style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = { showDiagnostics = !showDiagnostics }) { Text(if (showDiagnostics) "Ocultar diagnóstico" else "Diagnóstico de transferência") }
+                if (showDiagnostics) {
+                    Text("Rede: " + formatDownloadSpeed(queue.networkBps) + "\nGravação: " + formatDownloadSpeed(queue.writeBps) + "\nPico: " + formatDownloadSpeed(queue.peakBps), style = MaterialTheme.typography.bodySmall)
+                    Text(String.format(java.util.Locale("pt", "BR"), "Tempo acumulado dos workers (não tempo real):\nLeitura %.1fs · gravação %.1fs\nValidação %.1fs · journal Range %.1fs", queue.readSeconds, queue.writeSeconds, queue.verifySeconds, queue.journalSeconds), style = MaterialTheme.typography.labelSmall)
+                    Text("Gravação inclui hash e, no modo convencional, journal. Métricas não medem a capacidade máxima do armazenamento.", style = MaterialTheme.typography.labelSmall)
+                }
                 Text(buildString {
                     if (queue.currentTitle.isNotBlank()) append(queue.currentTitle)
                     if (queue.currentFile.isNotBlank()) {
@@ -485,6 +513,15 @@ private fun parseQueue(json: String): QueueSnapshot {
         bytesPerSecond = root.optLong("bytesPerSecond"),
         connections = root.optInt("connections", 4),
         segmented = root.optBoolean("segmented"),
+        chunkMiB = root.optInt("chunkMiB", 16),
+        occupiedSlots = root.optInt("occupiedSlots"),
+        networkBps = root.optLong("networkBps"),
+        writeBps = root.optLong("writeBps"),
+        peakBps = root.optLong("peakBps"),
+        readSeconds = root.optDouble("readSeconds", 0.0),
+        writeSeconds = root.optDouble("writeSeconds", 0.0),
+        verifySeconds = root.optDouble("verifySeconds", 0.0),
+        journalSeconds = root.optDouble("journalSeconds", 0.0),
         serviceError = DownloadRuntime.lastError
     )
 }

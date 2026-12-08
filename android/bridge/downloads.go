@@ -35,6 +35,15 @@ type androidQueueSnapshot struct {
 	BytesPerSecond   int64              `json:"bytesPerSecond"`
 	Connections      int                `json:"connections"`
 	Segmented        bool               `json:"segmented"`
+	ChunkMiB         int                `json:"chunkMiB"`
+	OccupiedSlots    int                `json:"occupiedSlots"`
+	NetworkBPS       int64              `json:"networkBps"`
+	WriteBPS         int64              `json:"writeBps"`
+	ReadSeconds      float64            `json:"readSeconds"`
+	WriteSeconds     float64            `json:"writeSeconds"`
+	VerifySeconds    float64            `json:"verifySeconds"`
+	JournalSeconds   float64            `json:"journalSeconds"`
+	PeakBPS          int64              `json:"peakBps"`
 }
 
 type androidDownloadManager struct {
@@ -122,6 +131,10 @@ func (e *Engine) QueueJSON() string {
 	progress.control.Unlock()
 
 	progress.mu.Lock()
+	now := time.Now()
+	active := running && !paused && !cancelled
+	rate := progress.speed.sample(now, active)
+	if rate > progress.peakBPS { progress.peakBPS = rate }
 	snapshot := androidQueueSnapshot{
 		Items:           items,
 		Running:         running,
@@ -132,7 +145,16 @@ func (e *Engine) QueueJSON() string {
 		BytesDownloaded: progress.totalDownloaded,
 		BytesTotal:      progress.totalSize,
 		Decryption:      progress.decryption,
-		BytesPerSecond:  progress.speed.sample(time.Now(), running && !paused && !cancelled),
+		BytesPerSecond:  rate,
+		ChunkMiB: progress.chunkMiB,
+		OccupiedSlots: progress.occupiedSlots,
+		NetworkBPS: progress.networkSpeed.sample(now,active),
+		WriteBPS: progress.writeSpeed.sample(now,active),
+		ReadSeconds: progress.readTime.Seconds(),
+		WriteSeconds: progress.writeTime.Seconds(),
+		VerifySeconds: progress.verifyTime.Seconds(),
+		JournalSeconds: progress.journalTime.Seconds(),
+		PeakBPS: progress.peakBPS,
 		Connections:     progress.connections,
 		Segmented:       progress.segmented,
 	}
@@ -161,7 +183,12 @@ func (e *Engine) StartDownloadsWithConnections(outputDirectory string, connectio
 
 // StartDownloadsWithOptions enables bounded HTTP Range downloads when requested.
 func (e *Engine) StartDownloadsWithOptions(outputDirectory string, connections int, segmented bool) error {
-	if connections < 4 || connections > 32 || connections%4 != 0 { return fmt.Errorf("connections must be a multiple of 4 between 4 and 32") }
+	return e.StartDownloadsWithTuning(outputDirectory, connections, segmented, 16)
+}
+
+func (e *Engine) StartDownloadsWithTuning(outputDirectory string, connections int, segmented bool, chunkMiB int) error {
+	if !wiiudownloader.ValidDownloadConnections(connections) { return fmt.Errorf("connections must be 4, 8, 16, 32, 64 or 128") }
+	if !wiiudownloader.ValidRangeChunkMiB(chunkMiB) { return fmt.Errorf("chunk size must be 4, 8, 16, 32 or 64 MiB") }
 	root := strings.TrimSpace(outputDirectory)
 	if root == "" {
 		return fmt.Errorf("download directory is empty")
@@ -191,6 +218,7 @@ func (e *Engine) StartDownloadsWithOptions(outputDirectory string, connections i
 	progress.mu.Lock()
 	progress.connections = connections
 	progress.segmented = segmented
+	progress.chunkMiB = chunkMiB
 	progress.mu.Unlock()
 	downloads.mu.Unlock()
 
@@ -308,11 +336,16 @@ type androidProgress struct {
 	startTime     time.Time
 	connections int
 	segmented bool
+	chunkMiB int
+	occupiedSlots int
+	peakBPS int64
+	networkSpeed, writeSpeed transferSpeed
+	readTime, writeTime, verifyTime, journalTime time.Duration
 	speed transferSpeed
 }
 
 func newAndroidProgress() *androidProgress {
-	p := &androidProgress{done: make(chan struct{}), fileProgress: make(map[string]int64), connections: 4}
+	p := &androidProgress{done: make(chan struct{}), fileProgress: make(map[string]int64), connections: 4, chunkMiB: 16}
 	p.cond = sync.NewCond(&p.control)
 	return p
 }
@@ -384,7 +417,10 @@ func (p *androidProgress) setPaused(paused bool) {
 	if !p.cancelled {
 		if p.paused != paused {
 			p.mu.Lock()
-			p.speed.sample(time.Now(), false)
+			now:=time.Now()
+			p.speed.sample(now, false)
+			p.networkSpeed.sample(now, false)
+			p.writeSpeed.sample(now, false)
 			p.mu.Unlock()
 		}
 		p.paused = paused
@@ -407,7 +443,13 @@ func (p *androidProgress) ResetTotals() {
 	p.currentFile = ""
 	p.decryption = 0
 	p.startTime = time.Time{}
-	p.speed = transferSpeed{at: time.Now()}
+	now:=time.Now()
+	p.speed = transferSpeed{at: now}
+	p.networkSpeed = transferSpeed{at:now}
+	p.writeSpeed = transferSpeed{at:now}
+	p.peakBPS = 0
+	p.occupiedSlots = 0
+	p.readTime,p.writeTime,p.verifyTime,p.journalTime = 0,0,0,0
 	p.mu.Unlock()
 }
 
@@ -464,4 +506,28 @@ func (p *androidProgress) SegmentedDownloads() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.segmented
+}
+
+
+func (p *androidProgress) RangeChunkMiB() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.chunkMiB
+}
+
+func (p *androidProgress) RecordDownloadIO(kind string, bytes int64, elapsed time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch kind {
+	case "network": p.networkSpeed.written+=bytes; p.readTime+=elapsed
+	case "write": p.writeSpeed.written+=bytes; p.writeTime+=elapsed
+	case "verify": p.verifyTime+=elapsed
+	case "journal": p.journalTime+=elapsed
+	}
+}
+
+func (p *androidProgress) DownloadSlotDelta(delta int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.occupiedSlots+=delta
 }

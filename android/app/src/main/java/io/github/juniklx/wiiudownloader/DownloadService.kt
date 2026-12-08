@@ -31,8 +31,9 @@ internal object DownloadRuntime {
     @Volatile var starting = false
         private set
     @Volatile var lastError = ""
-    fun start(context: Context, directory: String, connections: Int, segmented: Boolean) {
-        require(connections == normalizeDownloadConnections(connections))
+    fun start(context: Context, directory: String, connections: Int, segmented: Boolean, chunkMiB: Int) {
+        require(connections in downloadConnectionOptions)
+        require(chunkMiB in rangeChunkOptions)
         check(!starting && !JSONObject(core.queueJSON()).optBoolean("running")) { "Já existe uma transferência em andamento." }
         lastError = ""
         starting = true
@@ -40,7 +41,8 @@ internal object DownloadRuntime {
             context.startForegroundService(Intent(context, DownloadService::class.java)
                 .setAction(DownloadService.START).putExtra(DownloadService.DIRECTORY, directory)
                 .putExtra(DownloadService.CONNECTIONS, connections)
-                .putExtra(DownloadService.SEGMENTED, segmented))
+                .putExtra(DownloadService.SEGMENTED, segmented)
+                .putExtra(DownloadService.CHUNK_MIB, chunkMiB))
         } catch (error: Exception) {
             starting = false
             throw error
@@ -55,6 +57,7 @@ class DownloadService : Service() {
         internal const val DIRECTORY = "directory"
         internal const val CONNECTIONS = "connections"
         internal const val SEGMENTED = "segmented"
+        internal const val CHUNK_MIB = "chunk_mib"
         private const val PAUSE = "io.github.juniklx.wiiudownloader.PAUSE_DOWNLOAD"
         private const val RESUME = "io.github.juniklx.wiiudownloader.RESUME_DOWNLOAD"
         private const val CANCEL = "io.github.juniklx.wiiudownloader.CANCEL_DOWNLOAD"
@@ -152,6 +155,7 @@ class DownloadService : Service() {
                 val directory = intent.getStringExtra(DIRECTORY)
                 val connections = normalizeDownloadConnections(intent.getIntExtra(CONNECTIONS, 4))
                 val segmented = intent.getBooleanExtra(SEGMENTED, true)
+                val chunkMiB = normalizeRangeChunk(intent.getIntExtra(CHUNK_MIB, 16))
                 val expected = File(getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: filesDir, "WiiUDownloader").absolutePath
                 if (directory != expected) {
                     DownloadRuntime.lastError = "Pasta de download inválida."
@@ -167,7 +171,7 @@ class DownloadService : Service() {
                 worker = scope.launch {
                     var failure: String? = null
                     try {
-                        withContext(Dispatchers.IO) { core.startDownloadsWithOptions(expected, connections.toLong(), segmented) }
+                        withContext(Dispatchers.IO) { core.startDownloadsWithTuning(expected, connections.toLong(), segmented, chunkMiB.toLong()) }
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
@@ -263,5 +267,11 @@ internal fun formatDownloadSpeed(bytesPerSecond: Long): String {
         rate / 1_000_000.0, rate * 8 / 1_000_000.0)
 }
 
+internal val downloadConnectionOptions = listOf(4, 8, 16, 32, 64, 128)
+internal val rangeChunkOptions = listOf(4, 8, 16, 32, 64)
+
 internal fun normalizeDownloadConnections(value: Int): Int =
-    if (value in 4..32 && value % 4 == 0) value else 4
+    downloadConnectionOptions.lastOrNull { it <= value && value <= 128 } ?: 4
+
+internal fun normalizeRangeChunk(value: Int): Int =
+    if (value in rangeChunkOptions) value else 16

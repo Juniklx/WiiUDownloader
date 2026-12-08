@@ -191,3 +191,31 @@ func TestUnsupportedRangeFallsBackToSequential(t *testing.T) {
 		if _,err:=os.Stat(p);!os.IsNotExist(err){t.Fatalf("fallback left %s",p)}
 	}
 }
+
+
+func TestRangeChunkSelectionPreservesExistingJournal(t *testing.T) {
+	dst:=filepath.Join(t.TempDir(),"test.app")
+	const total int64=64<<20
+	url:="https://example.test/content"
+	file,state,err:=openRangeState(context.Background(),dst,url,total,8<<20)
+	if err!=nil {t.Fatal(err)}
+	if err:=file.Close();err!=nil {t.Fatal(err)}
+	if err:=writeRangeState(rangeJournal(dst),state);err!=nil {t.Fatal(err)}
+	if n:=preferredRangeChunk(nil,dst,url,total);n!=8<<20 {t.Fatalf("existing chunk size lost: %d",n)}
+	if n:=preferredRangeChunk(nil,dst,url+"-other",total);n!=rangeChunkSize {t.Fatalf("wrong URL reused old chunk size: %d",n)}
+}
+
+func TestDownloadTuningBounds(t *testing.T) {
+	for _,n:=range []int{4,8,16,32,64,128} {
+		if !ValidDownloadConnections(n) {t.Fatalf("connection mode %d rejected",n)}
+	}
+	for _,n:=range []int{-1,0,1,12,48,129,256} {
+		if ValidDownloadConnections(n) {t.Fatalf("invalid connection mode %d accepted",n)}
+	}
+	for _,n:=range []int{4,8,16,32,64} {
+		if !ValidRangeChunkMiB(n) {t.Fatalf("chunk %d rejected",n)}
+	}
+	for _,n:=range []int{0,1,12,128} {
+		if ValidRangeChunkMiB(n) {t.Fatalf("invalid chunk %d accepted",n)}
+	}
+}
