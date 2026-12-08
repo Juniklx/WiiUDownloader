@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
@@ -53,6 +55,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 
 private const val MAX_RESULTS = 5000
 
@@ -447,7 +450,8 @@ private fun parseQueue(json: String): QueueSnapshot {
 }
 
 
-private data class LocalBackup(val path: String, val name: String, val extracted: Boolean)
+private data class LocalBackup(val path: String, val name: String, val extracted: Boolean, val bytes: Long)
+private data class ArchiveExport(val file: File, val move: Boolean)
 
 private fun findLocalBackups(root: File): List<LocalBackup> {
     val folders = (root.listFiles()?.toList().orEmpty() +
@@ -456,7 +460,7 @@ private fun findLocalBackups(root: File): List<LocalBackup> {
         val extracted = File(dir, "code").isDirectory && File(dir, "content").isDirectory &&
             File(dir, "meta/meta.xml").isFile
         val nus = File(dir, "title.tmd").isFile && File(dir, "title.tik").isFile
-        if (extracted || nus) LocalBackup(dir.absolutePath, dir.name, extracted) else null
+        if (extracted || nus) LocalBackup(dir.absolutePath, dir.name, extracted, localTreeBytes(dir)) else null
     }.distinctBy { it.path }.sortedBy { it.name.lowercase() }
 }
 
@@ -478,10 +482,15 @@ private fun LocalConversionScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var resultPath by remember { mutableStateOf<String?>(null) }
     var archives by remember { mutableStateOf(emptyList<File>()) }
-    var pendingExport by remember { mutableStateOf<File?>(null) }
+    var pendingExport by remember { mutableStateOf<ArchiveExport?>(null) }
+    var pendingDelete by remember { mutableStateOf<File?>(null) }
+    var pendingMove by remember { mutableStateOf<File?>(null) }
+    var freeBytes by remember { mutableStateOf(0L) }
+    var progressText by remember { mutableStateOf<String?>(null) }
 
     suspend fun refresh() {
         val found = withContext(Dispatchers.IO) { findLocalBackups(File(downloadDirectory)) }
+        freeBytes = withContext(Dispatchers.IO) { File(downloadDirectory).usableSpace }
         backups = found
         selected = found.firstOrNull { it.path == selected?.path } ?: found.firstOrNull()
         if (selected?.extracted == true) format = "wua"
@@ -513,25 +522,72 @@ private fun LocalConversionScreen(
     }
 
     val saveArchive = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val source = pendingExport
+        val request = pendingExport
         pendingExport = null
-        if (uri != null && source != null) {
+        if (uri != null && request != null) {
             copying = true
+            message = null
+            progressText = "Copiando e verificando SHA-256…"
             scope.launch {
-                message = try {
-                    withContext(Dispatchers.IO) {
-                        val stream = context.contentResolver.openOutputStream(uri, "w")
-                            ?: error("Não foi possível abrir o destino.")
-                        stream.use { output -> source.inputStream().use { input -> input.copyTo(output) } }
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        copyVerifiedArchive(context, request.file, outputDirectory, uri, request.move)
                     }
-                    "Cópia WUA salva no destino escolhido."
+                    message = result
+                    if (request.move && !request.file.exists()) resultPath = null
+                    refresh()
                 } catch (error: Exception) {
-                    "Falha ao salvar a cópia: ${error.message ?: "erro desconhecido"}"
+                    message = "Falha na exportação: ${error.message ?: "erro desconhecido"}. Confira o arquivo original e o destino."
                 } finally {
                     copying = false
+                    progressText = null
                 }
             }
         }
+    }
+
+    pendingDelete?.let { archive ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Excluir WUA do aplicativo?") },
+            text = { Text("O arquivo ${archive.name} (${formatBytes(archive.length())}) será apagado do armazenamento do aplicativo. As cópias externas e a pasta NUS não serão alteradas.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    copying = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                requireManagedArchive(archive, outputDirectory)
+                                check(archive.delete()) { "Não foi possível excluir o arquivo." }
+                            }
+                            resultPath = null
+                            message = "WUA excluído do aplicativo."
+                            refresh()
+                        } catch (error: Exception) {
+                            message = "Falha ao excluir: ${error.message ?: "erro desconhecido"}"
+                        } finally { copying = false }
+                    }
+                }) { Text("Excluir") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancelar") } }
+        )
+    }
+
+    pendingMove?.let { archive ->
+        AlertDialog(
+            onDismissRequest = { pendingMove = null },
+            title = { Text("Mover WUA?") },
+            text = { Text("Escolha o destino. O original só será excluído se a cópia tiver o mesmo tamanho e SHA-256. Se a verificação falhar, ele será preservado.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingMove = null
+                    pendingExport = ArchiveExport(archive, true)
+                    saveArchive.launch(archive.name)
+                }) { Text("Escolher destino") }
+            },
+            dismissButton = { TextButton(onClick = { pendingMove = null }) { Text("Cancelar") } }
+        )
     }
 
     LaunchedEffect(Unit) { refresh() }
@@ -582,12 +638,17 @@ private fun LocalConversionScreen(
 
             if (busy || copying) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Text(if (busy) "Processando e verificando os arquivos…" else "Copiando arquivos…",
+                Text(if (busy) "Processando e verificando os arquivos…" else progressText ?: "Copiando arquivos…",
                     style = MaterialTheme.typography.bodySmall)
             }
             if (message != null) Text(message.orEmpty(), style = MaterialTheme.typography.bodySmall)
             if (resultPath != null) Text(resultPath.orEmpty(), style = MaterialTheme.typography.labelSmall)
             LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    Text("Armazenamento", style = MaterialTheme.typography.titleMedium)
+                    Text("NUS: ${formatBytes(backups.filter { !it.extracted }.sumOf { it.bytes })} · Extraído: ${formatBytes(backups.filter { it.extracted }.sumOf { it.bytes })}", style = MaterialTheme.typography.bodySmall)
+                    Text("WUA: ${formatBytes(archives.sumOf { it.length() })} · Livre: ${formatBytes(freeBytes)}", style = MaterialTheme.typography.bodySmall)
+                }
                 item { Text("Backups locais", style = MaterialTheme.typography.titleMedium) }
                 if (backups.isEmpty()) item { Text("Nenhuma pasta NUS ou extraída encontrada.") }
                 items(backups, key = { it.path }) { backup ->
@@ -602,7 +663,7 @@ private fun LocalConversionScreen(
                                 })
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(backup.name, style = MaterialTheme.typography.bodyMedium)
-                                Text(if (backup.extracted) "Extraído" else "NUS", style = MaterialTheme.typography.labelSmall)
+                                Text((if (backup.extracted) "Extraído" else "NUS") + " · " + formatBytes(backup.bytes), style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -614,10 +675,14 @@ private fun LocalConversionScreen(
                         Column(modifier = Modifier.padding(8.dp)) {
                             Text(archive.name, style = MaterialTheme.typography.bodyMedium)
                             Text(formatBytes(archive.length()), style = MaterialTheme.typography.labelSmall)
-                            OutlinedButton(enabled = !busy && !copying, onClick = {
-                                pendingExport = archive
-                                saveArchive.launch(archive.name)
-                            }) { Text("Salvar cópia em outra pasta") }
+                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(enabled = !busy && !copying, onClick = {
+                                    pendingExport = ArchiveExport(archive, false)
+                                    saveArchive.launch(archive.name)
+                                }) { Text("Exportar") }
+                                OutlinedButton(enabled = !busy && !copying, onClick = { pendingMove = archive }) { Text("Mover") }
+                                OutlinedButton(enabled = !busy && !copying, onClick = { pendingDelete = archive }) { Text("Excluir") }
+                            }
                         }
                     }
                 }
@@ -684,4 +749,74 @@ private fun importLocalBackup(context: Context, uri: Uri, root: File): File {
     } finally {
         if (stage.exists()) stage.deleteRecursively()
     }
+}
+
+
+private fun localTreeBytes(root: File): Long {
+    return root.walkTopDown().onEnter { dir ->
+        !java.nio.file.Files.isSymbolicLink(dir.toPath())
+    }.filter { file -> file.isFile && !java.nio.file.Files.isSymbolicLink(file.toPath()) }
+        .sumOf { it.length() }
+}
+
+private fun requireManagedArchive(file: File, directory: File) {
+    check(!java.nio.file.Files.isSymbolicLink(file.toPath())) { "Link simbólico não permitido." }
+    check(file.isFile && file.extension.equals("wua", true) &&
+        file.canonicalFile.parentFile == directory.canonicalFile) { "Arquivo WUA fora da pasta gerenciada." }
+}
+
+// SAF destinations may be remote or write-only. Never remove the source unless
+// the destination can be opened again and independently matches the source.
+private fun copyVerifiedArchive(context: Context, source: File, directory: File, uri: Uri, move: Boolean): String {
+    requireManagedArchive(source, directory)
+    val resolver = context.contentResolver
+    val length = source.length()
+    val modified = source.lastModified()
+    val sourceDigest = MessageDigest.getInstance("SHA-256")
+    val destinationDigest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(256 * 1024)
+    var written = 0L
+    val documentId = runCatching { android.provider.DocumentsContract.getDocumentId(uri) }.getOrNull()
+    val primaryPath = documentId?.takeIf {
+        uri.authority == "com.android.externalstorage.documents" && it.startsWith("primary:")
+    }?.substringAfter("primary:")
+    val resolved = when {
+        uri.scheme == "file" -> uri.path?.let { File(it) }
+        primaryPath != null -> File(Environment.getExternalStorageDirectory(), primaryPath)
+        else -> null
+    }
+    check(resolved?.canonicalFile != source.canonicalFile) { "O destino é o próprio arquivo de origem." }
+
+    (resolver.openOutputStream(uri, "wt") ?: error("Não foi possível abrir o destino.")).use { out ->
+        source.inputStream().use { input ->
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                out.write(buffer, 0, n)
+                sourceDigest.update(buffer, 0, n)
+                written += n
+            }
+        }
+        out.flush()
+    }
+    check(written == length && source.length() == length && source.lastModified() == modified) {
+        "O arquivo original mudou durante a cópia."
+    }
+    var read = 0L
+    (resolver.openInputStream(uri) ?: error("O destino não permite verificar a cópia.")).use { input ->
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            destinationDigest.update(buffer, 0, n)
+            read += n
+        }
+    }
+    check(read == written && MessageDigest.isEqual(sourceDigest.digest(), destinationDigest.digest())) {
+        "A cópia não passou na verificação de tamanho e SHA-256."
+    }
+    if (!move) return "WUA exportado e verificado por SHA-256."
+    requireManagedArchive(source, directory)
+    check(source.length() == length && source.lastModified() == modified) { "O original mudou após a cópia." }
+    if (!source.delete()) return "Cópia verificada, mas o original não pôde ser excluído."
+    return "WUA movido com sucesso. Cópia verificada e original removido."
 }
